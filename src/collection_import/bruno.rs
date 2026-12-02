@@ -1726,11 +1726,19 @@ items:
             data: '{}'
 "#,
         )?;
-        let imported = parse(&root, Path::new("/exports"))?;
+        let dir = tempfile::tempdir()?;
+        let base = dir.path();
+        let imported = parse(&root, base)?;
         let request = &imported.collections[0].requests[0].1;
         assert!(matches!(request.authorization, Authorization::Basic { .. }));
-        assert_eq!(request.multipart[0].pair.value, "/exports/one.txt");
-        assert_eq!(request.multipart[1].pair.value, "/exports/two.txt");
+        assert_eq!(
+            Path::new(&request.multipart[0].pair.value),
+            base.join("one.txt")
+        );
+        assert_eq!(
+            Path::new(&request.multipart[1].pair.value),
+            base.join("two.txt")
+        );
         assert!(!request.multipart[2].pair.enabled);
         assert_eq!(request.response_examples[0].status, Some(201));
         assert_eq!(request.imported_scripts[0].phase, "Post-response");
