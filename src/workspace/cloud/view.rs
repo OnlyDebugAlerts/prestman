@@ -1288,7 +1288,9 @@ fn list_row(index: usize) -> Div {
         .px_4()
         .py_3()
         .min_w_0()
-        .when(index > 0, |row| row.border_t_1().border_color(paint(BORDER)))
+        .when(index > 0, |row| {
+            row.border_t_1().border_color(paint(BORDER))
+        })
 }
 
 fn symbol(name: IconName) -> Div {

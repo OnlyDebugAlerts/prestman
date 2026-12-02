@@ -954,7 +954,9 @@ impl Workspace {
             .rounded_md()
             .cursor_pointer()
             .hover(|style| style.bg(paint(if cursor { SELECTED } else { SURFACE })))
-            .when(cursor, |row| row.bg(paint(SELECTED)).aria_active_descendant())
+            .when(cursor, |row| {
+                row.bg(paint(SELECTED)).aria_active_descendant()
+            })
             .role(Role::TreeItem)
             .aria_label(collection.name.clone())
             .aria_expanded(expanded)
@@ -1651,7 +1653,11 @@ impl Workspace {
                 (!request.description.is_empty()
                     || !request.imported_scripts.is_empty()
                     || !request.response_examples.is_empty())
-                    .then_some(("request-imported-details", "Imported details", RequestPane::ImportedDetails))
+                .then_some((
+                    "request-imported-details",
+                    "Imported details",
+                    RequestPane::ImportedDetails,
+                ))
             },
         ];
         column()
@@ -1706,10 +1712,9 @@ impl Workspace {
                     .child(self.pairs_editor(kind, true, cx)),
                 RequestPane::Authorization => self.authorization_editor(cx),
                 RequestPane::Scripts => self.scripts_editor(cx),
-                RequestPane::ImportedDetails => column()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.imported_details(cx)),
+                RequestPane::ImportedDetails => {
+                    column().flex_1().min_h_0().child(self.imported_details(cx))
+                }
                 RequestPane::ServiceDefinition => column()
                     .flex_1()
                     .min_h_0()
@@ -2367,48 +2372,114 @@ impl Workspace {
             })
             .when(!request.imported_scripts.is_empty(), |panel| {
                 panel
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Imported scripts"))
-                    .child(div().text_color(paint(MUTED)).child(
-                        "To use a script, adapt it for Prestman and paste it into Scripts.",
-                    ))
-                    .children(request.imported_scripts.iter().enumerate().map(|(index, script)| {
-                        column().gap_1()
-                            .child(row().gap_2().justify_between()
-                                .child(div().child(format!("{} · {}", script.phase, script.location)))
-                                .child(Button::new(("copy-imported-script", index)).small().outline()
-                                    .label("Copy script")
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Some(script) = view.active().draft.imported_scripts.get(index) {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(script.source.clone()));
-                                        }
-                                    }))))
-                            .child(imported_text(&script.source))
-                    }))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Imported scripts"),
+                    )
+                    .child(
+                        div().text_color(paint(MUTED)).child(
+                            "To use a script, adapt it for Prestman and paste it into Scripts.",
+                        ),
+                    )
+                    .children(
+                        request
+                            .imported_scripts
+                            .iter()
+                            .enumerate()
+                            .map(|(index, script)| {
+                                column()
+                                    .gap_1()
+                                    .child(
+                                        row()
+                                            .gap_2()
+                                            .justify_between()
+                                            .child(div().child(format!(
+                                                "{} · {}",
+                                                script.phase, script.location
+                                            )))
+                                            .child(
+                                                Button::new(("copy-imported-script", index))
+                                                    .small()
+                                                    .outline()
+                                                    .label("Copy script")
+                                                    .on_click(cx.listener(
+                                                        move |view, _, _, cx| {
+                                                            if let Some(script) = view
+                                                                .active()
+                                                                .draft
+                                                                .imported_scripts
+                                                                .get(index)
+                                                            {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        script.source.clone(),
+                                                                    ),
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(imported_text(&script.source))
+                            }),
+                    )
             })
             .when(!request.response_examples.is_empty(), |panel| {
                 panel
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Saved response examples"))
-                    .children(request.response_examples.iter().enumerate().map(|(index, example)| {
-                        let label = match example.status {
-                            Some(code) => format!("{} · {code}", example.name),
-                            None => example.name.clone(),
-                        };
-                        let headers = example.headers.iter()
-                            .map(|pair| format!("{}: {}", pair.name, pair.value))
-                            .collect::<Vec<_>>().join("\n");
-                        column().gap_1()
-                            .child(row().gap_2().justify_between()
-                                .child(div().child(label))
-                                .child(Button::new(("copy-imported-response", index)).small().outline()
-                                    .label("Copy body")
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Some(example) = view.active().draft.response_examples.get(index) {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(example.body.clone()));
-                                        }
-                                    }))))
-                            .when(!headers.is_empty(), |card| card.child(imported_text(&headers)))
-                            .when(!example.body.is_empty(), |card| card.child(imported_text(&example.body)))
-                    }))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Saved response examples"),
+                    )
+                    .children(request.response_examples.iter().enumerate().map(
+                        |(index, example)| {
+                            let label = match example.status {
+                                Some(code) => format!("{} · {code}", example.name),
+                                None => example.name.clone(),
+                            };
+                            let headers = example
+                                .headers
+                                .iter()
+                                .map(|pair| format!("{}: {}", pair.name, pair.value))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            column()
+                                .gap_1()
+                                .child(
+                                    row()
+                                        .gap_2()
+                                        .justify_between()
+                                        .child(div().child(label))
+                                        .child(
+                                            Button::new(("copy-imported-response", index))
+                                                .small()
+                                                .outline()
+                                                .label("Copy body")
+                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                    if let Some(example) = view
+                                                        .active()
+                                                        .draft
+                                                        .response_examples
+                                                        .get(index)
+                                                    {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                example.body.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                })),
+                                        ),
+                                )
+                                .when(!headers.is_empty(), |card| {
+                                    card.child(imported_text(&headers))
+                                })
+                                .when(!example.body.is_empty(), |card| {
+                                    card.child(imported_text(&example.body))
+                                })
+                        },
+                    ))
             })
     }
 

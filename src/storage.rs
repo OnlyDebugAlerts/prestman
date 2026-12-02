@@ -241,7 +241,10 @@ impl Storage {
         }
     }
 
-    pub(crate) fn save_preferences(&self, preferences: &crate::workspace::Preferences) -> Result<()> {
+    pub(crate) fn save_preferences(
+        &self,
+        preferences: &crate::workspace::Preferences,
+    ) -> Result<()> {
         self.write_json("preferences.json", preferences)
             .context("Could not save app preferences")
     }

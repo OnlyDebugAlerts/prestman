@@ -64,9 +64,7 @@ pub(super) fn bind_fixed_keys(cx: &mut App) {
 
 impl Workspace {
     pub(super) fn request_view_visible(&self) -> bool {
-        !self.cloud_is_open()
-            && !self.comparing_cloud()
-            && self.variable_editor.is_none()
+        !self.cloud_is_open() && !self.comparing_cloud() && self.variable_editor.is_none()
     }
 
     pub(super) fn switch_request_tab(

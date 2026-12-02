@@ -523,7 +523,11 @@ impl Render for AiDialog {
                                     .bg(paint(SURFACE))
                                     .child(
                                         div()
-                                            .text_color(paint(if test.passed { GREEN } else { RED }))
+                                            .text_color(paint(if test.passed {
+                                                GREEN
+                                            } else {
+                                                RED
+                                            }))
                                             .child(format!(
                                                 "{} · {}",
                                                 if test.passed { "PASS" } else { "FAIL" },
