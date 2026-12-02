@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{
     request_menu,
-    view::{BORDER, FAINT, MUTED, RED, SURFACE, column, method_color, row},
+    view::{column, method_color, row},
     *,
 };
 use crate::storage::{lineage, write_json};
@@ -298,7 +298,7 @@ impl Workspace {
                         .pt_2()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(MUTED))
+                        .text_color(paint(MUTED))
                         .child(history_day(date, today))
                         .into_any_element(),
                 );
@@ -362,7 +362,7 @@ impl Workspace {
                         .p_2()
                         .gap_1()
                         .rounded_md()
-                        .bg(rgb(SURFACE))
+                        .bg(paint(SURFACE))
                         .child("Clear all request history?")
                         .child(
                             row()
@@ -397,7 +397,7 @@ impl Workspace {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(RED))
+                    .text_color(paint(RED))
                     .child(error.clone())
             }))
             .child(
@@ -407,11 +407,11 @@ impl Workspace {
                     .min_h_0()
                     .mx_1()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .overflow_y_scroll()
                     .track_scroll(&self.history.scroll)
                     .when(rows.is_empty(), |list| {
-                        list.child(div().p_2().text_color(rgb(MUTED)).child(empty))
+                        list.child(div().p_2().text_color(paint(MUTED)).child(empty))
                     })
                     .children(rows),
             )
@@ -435,7 +435,7 @@ impl Workspace {
             .px_1()
             .min_w_0()
             .flex_shrink_0()
-            .hover(|style| style.bg(rgb(SURFACE)))
+            .hover(|style| style.bg(paint(SURFACE)))
             .child(
                 column()
                     .id("open")
@@ -452,10 +452,10 @@ impl Workspace {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(method_color(method)))
+                                    .text_color(paint(method_color(method)))
                                     .child(method.to_owned()),
                             )
-                            .child(div().text_xs().text_color(rgb(FAINT)).child(time)),
+                            .child(div().text_xs().text_color(paint(FAINT)).child(time)),
                     )
                     .child(div().min_w_0().truncate().child(title.to_owned()))
                     .when(!url.is_empty() && url != title, |item| {
@@ -464,7 +464,7 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(paint(MUTED))
                                 .child(url.to_owned()),
                         )
                     })

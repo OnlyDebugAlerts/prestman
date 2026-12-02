@@ -734,10 +734,11 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
             Ok((headers, String::from_utf8_lossy(&body).into_owned()))
         });
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()?;
+        let client = crate::http::Client::from_builder(
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5)),
+        )?;
         let response = crate::http::send(&client, request)?;
         let (headers, body) = server.join().expect("local HTTP server panicked")?;
         assert_eq!(response.status, 200);

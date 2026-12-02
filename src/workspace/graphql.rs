@@ -23,7 +23,7 @@ impl GraphqlFields {
         let schema = cx.new(|cx| EditorState::new(window, cx).line_number(true));
         let variables_change = cx.subscribe(&variables, |view, state, event, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(options) = &mut view.requests[view.selected].draft.graphql {
+                if let Some(options) = view.requests[view.selected].draft.graphql_options_mut() {
                     options.variables = state.read(cx).value().to_string();
                     cx.notify();
                 }
@@ -31,7 +31,7 @@ impl GraphqlFields {
         });
         let operation_change = cx.subscribe(&operation, |view, state, event, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(options) = &mut view.requests[view.selected].draft.graphql {
+                if let Some(options) = view.requests[view.selected].draft.graphql_options_mut() {
                     options.operation_name = state.read(cx).value().to_string();
                     cx.notify();
                 }
@@ -58,15 +58,7 @@ impl GraphqlFields {
 #[derive(Default)]
 pub(super) struct GraphqlState {
     pub(super) loading: bool,
-    schema: Option<(Request, Result<String, String>)>,
-}
-
-impl GraphqlState {
-    pub(super) fn result(&self, draft: &Request) -> Option<&Result<String, String>> {
-        self.schema
-            .as_ref()
-            .and_then(|(target, schema)| same_endpoint(target, draft).then_some(schema))
-    }
+    schema: Option<(Request, Vec<Variable>, Result<String, String>)>,
 }
 
 fn same_endpoint(target: &Request, draft: &Request) -> bool {
@@ -79,11 +71,18 @@ fn same_endpoint(target: &Request, draft: &Request) -> bool {
 }
 
 impl Workspace {
-    pub(super) fn sync_graphql_schema(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn graphql_schema_result(&self) -> Option<&Result<String, String>> {
         let entry = self.active();
-        let text = entry
-            .graphql_state
-            .result(&entry.draft)
+        let (target, variables, result) = entry.graphql_state.schema.as_ref()?;
+        let environment = self
+            .active_environment()
+            .map_or(&[][..], |environment| environment.variables.as_slice());
+        (same_endpoint(target, &entry.draft) && variables == environment).then_some(result)
+    }
+
+    pub(super) fn sync_graphql_schema(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .graphql_schema_result()
             .and_then(|result| result.as_ref().ok())
             .cloned()
             .unwrap_or_default();
@@ -103,11 +102,13 @@ impl Workspace {
         let id = entry.id;
         let target = graphql::introspection_request(&entry.draft);
         let scopes = self.variable_scopes();
+        let environment = scopes.environment.clone();
         let client = match &self.client {
             Ok(client) => client.clone(),
             Err(error) => {
                 let error = error.clone();
-                self.requests[self.selected].graphql_state.schema = Some((target, Err(error)));
+                self.requests[self.selected].graphql_state.schema =
+                    Some((target, environment, Err(error)));
                 cx.notify();
                 return;
             }
@@ -129,7 +130,7 @@ impl Workspace {
                 let entry = &mut view.requests[index];
                 entry.graphql_state.loading = false;
                 if same_endpoint(&target, &entry.draft) {
-                    entry.graphql_state.schema = Some((target, result));
+                    entry.graphql_state.schema = Some((target, environment, result));
                 }
                 if view.selected == index {
                     view.sync_graphql_schema(window, cx);

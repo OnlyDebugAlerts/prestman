@@ -6,6 +6,7 @@ use gpui_kit::component::{
 };
 
 use super::*;
+use crate::request::BodyKind;
 
 pub(super) const WORKSPACE_CONTEXT: &str = "Prestman";
 pub(super) const SIDEBAR_CONTEXT: &str = "RequestList";
@@ -24,6 +25,7 @@ actions!(
         FocusRequests,
         FocusBody,
         FocusResponse,
+        OpenSettings,
         QuitApplication
     ]
 );
@@ -40,35 +42,9 @@ pub(super) enum SidebarNavigate {
     Open,
 }
 
-pub fn bind_keys(cx: &mut App) {
-    let workspace = Some(WORKSPACE_CONTEXT);
+pub(super) fn bind_fixed_keys(cx: &mut App) {
     let sidebar = Some(SIDEBAR_CONTEXT);
-    macro_rules! primary {
-        ($key:literal, $action:expr) => {
-            KeyBinding::new(
-                if cfg!(target_os = "macos") {
-                    concat!("cmd-", $key)
-                } else {
-                    concat!("ctrl-", $key)
-                },
-                $action,
-                workspace,
-            )
-        };
-    }
     cx.bind_keys([
-        primary!("n", NewRequest),
-        primary!("t", NewRequest),
-        primary!("k", FindRequest),
-        primary!("w", CloseRequestTab),
-        KeyBinding::new("ctrl-tab", NextRequestTab, workspace),
-        KeyBinding::new("ctrl-shift-tab", PreviousRequestTab, workspace),
-        primary!("s", SaveRequest),
-        primary!("enter", SendRequest),
-        primary!("l", FocusUrl),
-        primary!("1", FocusRequests),
-        primary!("2", FocusBody),
-        primary!("3", FocusResponse),
         KeyBinding::new("up", SidebarNavigate::Up, sidebar),
         KeyBinding::new("down", SidebarNavigate::Down, sidebar),
         KeyBinding::new("home", SidebarNavigate::First, sidebar),
@@ -90,7 +66,6 @@ impl Workspace {
     pub(super) fn request_view_visible(&self) -> bool {
         !self.cloud_is_open()
             && !self.comparing_cloud()
-            && self.openapi_import.is_none()
             && self.variable_editor.is_none()
     }
 
@@ -123,7 +98,7 @@ impl Workspace {
             .is_focused(window);
         let in_response = self.response_focus.contains_focused(window, cx);
         self.select_request(index, window, cx);
-        let compact = Self::compact_layout(window);
+        let compact = self.compact_layout(window);
         if in_sidebar {
             self.compact_sidebar_open = true;
             self.focus_sidebar(window, cx);
@@ -146,10 +121,23 @@ impl Workspace {
         self.compact_sidebar_open = false;
         self.compact_pane = CompactPane::Request;
         self.request_pane = RequestPane::Body;
-        self.request_body_editor()
-            .focus_handle(cx)
-            .focus(window, cx);
-        if self.response_pane == Pane::Visualizer && Self::compact_layout(window) {
+        let request = &self.active().draft;
+        if request.has_text_body() {
+            self.request_body_editor()
+                .focus_handle(cx)
+                .focus(window, cx);
+        } else if request.body_kind() == BodyKind::BinaryFile {
+            self.body_file.focus_handle(cx).focus(window, cx);
+        } else if let Some(fields) = match request.body_kind() {
+            BodyKind::UrlEncoded => self.urlencoded.first(),
+            BodyKind::Multipart => self.multipart.first(),
+            _ => None,
+        } {
+            fields.name.focus_handle(cx).focus(window, cx);
+        }
+        if matches!(self.response_pane, Pane::Visualizer | Pane::Preview)
+            && self.compact_layout(window)
+        {
             self.sync_visualizer(window, cx);
         }
         cx.notify();
@@ -161,12 +149,15 @@ impl Workspace {
         }
         self.compact_sidebar_open = false;
         self.compact_pane = CompactPane::Response;
-        let pane = if self.active().response.is_sending() && self.active().grpc_state.streaming {
+        let pane = if self.response_pane == Pane::Preview {
+            Pane::Preview
+        } else if self.active().response.is_sending() && self.active().grpc_state.streaming {
             Pane::Messages
         } else {
             Pane::Body
         };
         self.select_response_pane(pane, window, cx);
+        self.sync_visualizer(window, cx);
         self.focus_response_pane(window, cx);
         cx.notify();
     }

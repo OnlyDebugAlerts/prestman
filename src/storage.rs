@@ -13,7 +13,7 @@ use tempfile::NamedTempFile;
 
 use crate::cloud::CloudServer;
 use crate::request::Request;
-use crate::variables::Variable;
+use crate::variables::{Environments, Variable};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
@@ -105,7 +105,9 @@ pub struct Snapshot<C, R> {
     #[serde(default)]
     pub global_variables: Vec<Variable>,
     #[serde(default)]
-    pub environment_variables: Vec<Variable>,
+    pub environments: Environments,
+    #[serde(default, rename = "environment_variables", skip_serializing)]
+    legacy_environment_variables: Option<Vec<Variable>>,
     #[serde(default)]
     pub sidebar: SidebarState<usize>,
 }
@@ -160,7 +162,8 @@ impl Storage {
                 RequestFile::Legacy(requests) => SavedWorkspace {
                     collections: Vec::new(),
                     global_variables: Vec::new(),
-                    environment_variables: Vec::new(),
+                    environments: Environments::default(),
+                    legacy_environment_variables: None,
                     sidebar: SidebarState::default(),
                     requests: requests
                         .into_iter()
@@ -176,6 +179,15 @@ impl Storage {
                 return Err(error).with_context(|| format!("Could not open {}", path.display()));
             }
         };
+        if let Some(variables) = workspace.legacy_environment_variables.take()
+            && workspace.environments.profiles.is_empty()
+        {
+            workspace.environments = Environments::from_legacy(variables);
+        }
+        workspace.environments.active = workspace
+            .environments
+            .active()
+            .map(|environment| environment.id);
         let ids: HashSet<_> = workspace.collections.iter().map(|item| item.id).collect();
         ensure!(
             ids.len() == workspace.collections.len()
@@ -217,6 +229,21 @@ impl Storage {
 
     pub(crate) fn history_path(&self) -> PathBuf {
         self.directory.join("history.json")
+    }
+
+    pub(crate) fn load_preferences(&self) -> Result<crate::workspace::Preferences> {
+        let path = self.directory.join("preferences.json");
+        match File::open(&path) {
+            Ok(file) => serde_json::from_reader(BufReader::new(file))
+                .context("Could not read app preferences"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(error) => Err(error).context("Could not open app preferences"),
+        }
+    }
+
+    pub(crate) fn save_preferences(&self, preferences: &crate::workspace::Preferences) -> Result<()> {
+        self.write_json("preferences.json", preferences)
+            .context("Could not save app preferences")
     }
 
     pub(crate) fn load_active_cloud_workspace(&self) -> Result<Option<SavedCloudWorkspace>> {
@@ -275,7 +302,7 @@ impl Storage {
         &self,
         collections: &[Collection],
         global_variables: &[Variable],
-        environment_variables: &[Variable],
+        environments: &Environments,
         requests: impl Iterator<Item = StoredRequest<&'a Request>>,
         sidebar: SidebarState<usize>,
     ) -> Result<()> {
@@ -285,7 +312,8 @@ impl Storage {
                 collections,
                 requests: requests.collect(),
                 global_variables: global_variables.to_vec(),
-                environment_variables: environment_variables.to_vec(),
+                environments: environments.clone(),
+                legacy_environment_variables: None,
                 sidebar,
             },
         )
@@ -455,7 +483,7 @@ mod tests {
         storage.save(
             &groups,
             &[],
-            &[],
+            &Environments::default(),
             std::iter::once(StoredRequest {
                 collection_id: Some(3),
                 request: &request,
@@ -545,11 +573,11 @@ mod tests {
                 value: "test-token".into(),
                 enabled: false,
             }],
-            &[Variable {
+            &Environments::from_legacy(vec![Variable {
                 name: "token".into(),
                 value: "env-token".into(),
                 enabled: true,
-            }],
+            }]),
             [
                 StoredRequest {
                     collection_id: Some(1),
@@ -571,7 +599,10 @@ mod tests {
         assert_eq!(restored.collections[0].variables, collections[0].variables);
         assert_eq!(restored.global_variables[0].name, "token");
         assert_eq!(restored.global_variables[0].value, "test-token");
-        assert_eq!(restored.environment_variables[0].value, "env-token");
+        assert_eq!(
+            restored.environments.active().unwrap().variables[0].value,
+            "env-token"
+        );
         assert!(!restored.global_variables[0].enabled);
         assert_eq!(restored.requests.len(), 2);
         assert_eq!(restored.requests[0].collection_id, Some(1));
@@ -622,9 +653,77 @@ mod tests {
         )?;
         let (_, restored) = Storage::open_in(directory.path().to_owned())?;
         assert!(restored.global_variables.is_empty());
-        assert!(restored.environment_variables.is_empty());
+        assert!(restored.environments.profiles.is_empty());
         assert!(restored.collections[0].variables.is_empty());
         assert_eq!(restored.sidebar, SidebarState::default());
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_the_previous_environment_and_persists_multiple_profiles() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        fs::write(
+            path.join("requests.json"),
+            r#"{"collections":[],"requests":[],"environment_variables":[{"name":"host","value":"dev.test"},{"name":"disabled","value":"value","enabled":false}]}"#,
+        )?;
+        let (storage, mut workspace) = Storage::open_in(path.into())?;
+        let development = workspace
+            .environments
+            .active()
+            .expect("migrated environment");
+        assert_eq!(development.name, "Default");
+        assert_eq!(development.variables[0].value, "dev.test");
+        assert!(!development.variables[1].enabled);
+
+        let original_id = development.id;
+        let staging_id = uuid::Uuid::new_v4();
+        workspace
+            .environments
+            .profiles
+            .push(crate::variables::Environment {
+                id: staging_id,
+                name: "Staging".into(),
+                variables: vec![Variable {
+                    name: "host".into(),
+                    value: "staging.test".into(),
+                    enabled: true,
+                }],
+            });
+        workspace.environments.active = Some(staging_id);
+        // A request started in Default can finish after Staging was selected.
+        workspace
+            .environments
+            .variables_mut(Some(original_id))
+            .unwrap()[0]
+            .value = "new.dev.test".into();
+        assert_eq!(
+            workspace.environments.active().unwrap().variables[0].value,
+            "staging.test"
+        );
+        let save = |storage: &Storage, environments: &Environments| {
+            storage.save(
+                &[],
+                &[],
+                environments,
+                std::iter::empty(),
+                SidebarState::default(),
+            )
+        };
+        save(&storage, &workspace.environments)?;
+        drop(storage);
+
+        let (storage, mut restored) = Storage::open_in(path.into())?;
+        assert_eq!(restored.environments, workspace.environments);
+        restored.environments.active = None;
+        save(&storage, &restored.environments)?;
+        drop(storage);
+        let (_, restored) = Storage::open_in(path.into())?;
+        assert!(restored.environments.active().is_none());
+        assert_eq!(
+            restored.environments.profiles,
+            workspace.environments.profiles
+        );
         Ok(())
     }
 }

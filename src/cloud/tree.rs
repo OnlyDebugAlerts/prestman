@@ -244,6 +244,9 @@ impl Cache {
 }
 
 pub fn share_request(mut request: Request) -> Request {
+    // Imported source and example responses may contain raw credentials.
+    request.imported_scripts.clear();
+    request.response_examples.clear();
     let protect = |value: &mut String, name: &str| {
         if !value.is_empty() && !variable_reference(value) {
             *value = format!("{{{{{name}}}}}");
@@ -284,6 +287,14 @@ pub fn share_request(mut request: Request) -> Request {
         .and_then(|options| options.proto.as_mut())
     {
         proto.path = proto.path.file_name().unwrap_or_default().into();
+    }
+    if !variable_reference(&request.body_file) {
+        request.body_file.clear();
+    }
+    for field in &mut request.multipart {
+        if field.file && !variable_reference(&field.pair.value) {
+            field.pair.value.clear();
+        }
     }
     request
 }

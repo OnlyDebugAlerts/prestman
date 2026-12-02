@@ -92,9 +92,70 @@ pub struct GraphqlOptions {
     pub operation_name: String,
 }
 
+impl GraphqlOptions {
+    fn is_empty(&self) -> bool {
+        self.variables.is_empty() && self.operation_name.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyKind {
+    UrlEncoded,
+    Multipart,
+    Graphql,
+    Json,
+    Xml,
+    Other,
+    BinaryFile,
+    NoBody,
+}
+
+impl BodyKind {
+    pub fn content_type(self) -> Option<&'static str> {
+        match self {
+            Self::UrlEncoded => Some("application/x-www-form-urlencoded"),
+            Self::Graphql | Self::Json => Some("application/json"),
+            Self::Xml => Some("application/xml"),
+            Self::Other => Some("text/plain"),
+            Self::BinaryFile => Some("application/octet-stream"),
+            Self::Multipart | Self::NoBody => None,
+        }
+    }
+
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Graphql | Self::Json | Self::Xml | Self::Other)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartField {
+    #[serde(flatten)]
+    pub pair: Pair,
+    #[serde(default)]
+    pub file: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedScript {
+    pub location: String,
+    pub phase: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseExample {
+    pub name: String,
+    pub status: Option<u16>,
+    pub headers: Vec<Pair>,
+    pub body: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub method: String,
     pub url: String,
     #[serde(default, deserialize_with = "deserialize_headers")]
@@ -106,10 +167,24 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Authorization::is_none")]
     pub authorization: Authorization,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_kind: Option<BodyKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urlencoded: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multipart: Vec<MultipartField>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body_file: String,
+    #[serde(default, skip_serializing_if = "GraphqlOptions::is_empty")]
+    pub body_graphql: GraphqlOptions,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pre_request_script: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub post_response_script: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_scripts: Vec<ImportedScript>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_examples: Vec<ResponseExample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +195,7 @@ impl Default for Request {
     fn default() -> Self {
         Self {
             name: String::new(),
+            description: String::new(),
             method: "GET".into(),
             url: String::new(),
             headers: vec![Pair {
@@ -131,8 +207,15 @@ impl Default for Request {
             path_variables: Vec::new(),
             authorization: Authorization::None,
             body: String::new(),
+            body_kind: None,
+            urlencoded: Vec::new(),
+            multipart: Vec::new(),
+            body_file: String::new(),
+            body_graphql: GraphqlOptions::default(),
             pre_request_script: String::new(),
             post_response_script: String::new(),
+            imported_scripts: Vec::new(),
+            response_examples: Vec::new(),
             grpc: None,
             graphql: None,
         }
@@ -314,21 +397,27 @@ pub fn strip_json_comments(body: &str) -> anyhow::Result<String> {
     Ok(String::from_utf8(clean).expect("Comments were replaced by ASCII whitespace"))
 }
 
-pub fn prepare_body(body: &str, headers: &[Pair]) -> anyhow::Result<String> {
-    let content_type = headers
+fn content_type(headers: &[Pair]) -> Option<String> {
+    headers
         .iter()
         .rev()
-        .find(|row| row.enabled && row.name.trim().eq_ignore_ascii_case("content-type"));
-    let is_json = content_type.map(|row| {
-        let mime = row
-            .value
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        mime.ends_with("/json") || mime.ends_with("+json") || mime.ends_with("/jsonc")
-    });
+        .find(|row| row.enabled && row.name.trim().eq_ignore_ascii_case("content-type"))
+        .map(|row| {
+            row.value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
+}
+
+fn is_json_mime(mime: &str) -> bool {
+    mime.ends_with("/json") || mime.ends_with("+json") || mime.ends_with("/jsonc")
+}
+
+pub fn prepare_body(body: &str, headers: &[Pair]) -> anyhow::Result<String> {
+    let is_json = content_type(headers).as_deref().map(is_json_mime);
     if is_json == Some(false) {
         return Ok(body.to_owned());
     }
@@ -645,6 +734,51 @@ mod tests {
 }
 
 impl Request {
+    pub fn body_kind(&self) -> BodyKind {
+        self.body_kind.unwrap_or_else(|| {
+            // Legacy forms may already contain an encoded payload and a boundary.
+            match content_type(&self.headers).as_deref() {
+                Some(mime) if is_json_mime(mime) => BodyKind::Json,
+                Some(mime) if mime.ends_with("/xml") || mime.ends_with("+xml") => BodyKind::Xml,
+                None if self.body.trim_start().starts_with(['{', '[']) => BodyKind::Json,
+                _ if self.body.is_empty() => BodyKind::NoBody,
+                _ => BodyKind::Other,
+            }
+        })
+    }
+
+    pub fn has_text_body(&self) -> bool {
+        self.grpc.is_some() || self.graphql.is_some() || self.body_kind().is_text()
+    }
+
+    pub fn json_body_editor(&self) -> bool {
+        self.grpc.is_some() || (self.graphql.is_none() && self.body_kind() == BodyKind::Json)
+    }
+
+    pub fn graphql_options(&self) -> Option<&GraphqlOptions> {
+        self.graphql
+            .as_ref()
+            .or((self.body_kind == Some(BodyKind::Graphql)).then_some(&self.body_graphql))
+    }
+
+    pub fn graphql_options_mut(&mut self) -> Option<&mut GraphqlOptions> {
+        if self.graphql.is_some() {
+            self.graphql.as_mut()
+        } else if self.body_kind == Some(BodyKind::Graphql) {
+            Some(&mut self.body_graphql)
+        } else {
+            None
+        }
+    }
+
+    pub fn prepare_text_body(&self) -> anyhow::Result<String> {
+        match self.body_kind {
+            Some(BodyKind::Json) => strip_json_comments(&self.body),
+            None => prepare_body(&self.body, &self.headers),
+            _ => Ok(self.body.clone()),
+        }
+    }
+
     pub fn grpc() -> Self {
         Self {
             method: String::new(),

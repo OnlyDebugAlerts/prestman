@@ -40,6 +40,7 @@ impl Workspace {
     pub(super) fn apply_script_mutations(
         &mut self,
         collection_id: Option<usize>,
+        environment_id: Option<Uuid>,
         mutations: &[scripting::Mutation],
         cx: &mut Context<Self>,
     ) {
@@ -48,7 +49,7 @@ impl Workspace {
         }
         if self.in_team() {
             self.save_error = self
-                .save_linked_script_variables(mutations)
+                .save_linked_script_variables(environment_id, mutations)
                 .err()
                 .map(|error| format!("Could not save Local workspace variables. {error:#}"));
             return;
@@ -56,7 +57,11 @@ impl Workspace {
         for mutation in mutations {
             match mutation.scope.as_str() {
                 "globals" => mutation.apply(&mut self.global_variables),
-                "environment" => mutation.apply(&mut self.environment_variables),
+                "environment" => {
+                    if let Some(variables) = self.environments.variables_mut(environment_id) {
+                        mutation.apply(variables);
+                    }
+                }
                 "collection" => {
                     if let Some(collection) = self
                         .collections

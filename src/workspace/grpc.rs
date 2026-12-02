@@ -32,13 +32,13 @@ pub(super) struct ActiveCall {
 }
 
 impl GrpcState {
-    pub(super) fn current_schema(&self, request: &Request) -> Option<&DescriptorPool> {
+    fn current_schema(&self, request: &Request) -> Option<&DescriptorPool> {
         let (target, pool) = self.schema.as_ref()?;
         let options = request.grpc.as_ref()?;
         if let Some(proto) = &options.proto {
             return (target.grpc.as_ref()?.proto.as_ref() == Some(proto)).then_some(pool);
         }
-        (schema_target(request) == *target).then_some(pool)
+        (request == target).then_some(pool)
     }
 
     fn record(&mut self, direction: &str, body: String) {
@@ -183,9 +183,8 @@ impl Workspace {
 
     pub(super) fn sync_grpc_methods(&self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = self.active();
-        let mut paths = entry
-            .grpc_state
-            .current_schema(&entry.draft)
+        let mut paths = self
+            .current_grpc_schema()
             .map(|pool| {
                 grpc::methods(pool)
                     .iter()
@@ -209,15 +208,22 @@ impl Workspace {
 
     pub(super) fn grpc_kind(&self) -> Option<&'static str> {
         let entry = self.active();
-        let pool = entry.grpc_state.current_schema(&entry.draft)?;
+        let pool = self.current_grpc_schema()?;
         grpc::methods(pool)
             .iter()
             .find(|method| grpc::method_path(method) == entry.draft.method)
             .map(grpc::method_kind)
     }
 
-    pub(super) fn resolve_grpc_target(&self) -> Result<Request> {
-        let target = schema_target(&self.active().draft);
+    pub(super) fn current_grpc_schema(&self) -> Option<&DescriptorPool> {
+        let entry = self.active();
+        entry
+            .grpc_state
+            .current_schema(&self.resolve_grpc_target(entry).ok()?)
+    }
+
+    fn resolve_grpc_target(&self, entry: &Entry) -> Result<Request> {
+        let target = schema_target(&entry.draft);
         if target
             .grpc
             .as_ref()
@@ -225,7 +231,8 @@ impl Workspace {
         {
             return Ok(target);
         }
-        self.variable_scopes().resolve_request(&target)
+        self.variable_scopes_for(entry.collection_id)
+            .resolve_request(&target)
     }
 
     pub(super) fn discover_grpc_methods_if_needed(
@@ -242,7 +249,7 @@ impl Workspace {
             && !entry.grpc_state.loading
             && !entry.response.is_sending()
             && (retry_failed || entry.grpc_state.error.is_none())
-            && entry.grpc_state.current_schema(&entry.draft).is_none()
+            && self.current_grpc_schema().is_none()
         {
             self.load_grpc_methods(window, cx);
         }
@@ -251,7 +258,7 @@ impl Workspace {
     pub(super) fn load_grpc_methods(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.active().id;
         let draft = schema_target(&self.active().draft);
-        let target = match self.resolve_grpc_target() {
+        let target = match self.resolve_grpc_target(self.active()) {
             Ok(target) => target,
             Err(error) => {
                 self.requests[self.selected].grpc_state.error = Some(format!("{error:#}"));
@@ -262,17 +269,23 @@ impl Workspace {
         self.requests[self.selected].grpc_state.loading = true;
         self.requests[self.selected].grpc_state.error = None;
         cx.spawn_in(window, async move |view, cx| {
+            let request = target.clone();
             let result = cx
-                .background_spawn(async move { grpc::discover(&target) })
+                .background_spawn(async move { grpc::discover(&request) })
                 .await;
             _ = view.update_in(cx, |view, window, cx| {
                 let Some(index) = view.request_index(id) else {
                     return;
                 };
-                let entry = &mut view.requests[index];
-                entry.grpc_state.loading = false;
-                if draft == schema_target(&entry.draft) {
-                    view.apply_grpc_schema(index, result.map(|pool| (draft, pool)), window, cx);
+                view.requests[index].grpc_state.loading = false;
+                let entry = &view.requests[index];
+                if view
+                    .resolve_grpc_target(entry)
+                    .is_ok_and(|current| current == target)
+                {
+                    view.apply_grpc_schema(index, result.map(|pool| (target, pool)), window, cx);
+                } else if index == view.selected && draft == schema_target(&entry.draft) {
+                    view.discover_grpc_methods_if_needed(true, window, cx);
                 }
                 cx.notify();
             });
@@ -368,7 +381,7 @@ impl Workspace {
 
     pub(super) fn use_grpc_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = self.active();
-        let Some(pool) = entry.grpc_state.current_schema(&entry.draft) else {
+        let Some(pool) = self.current_grpc_schema() else {
             return;
         };
         let Some(method) = grpc::methods(pool)
@@ -415,6 +428,7 @@ impl Workspace {
         };
         let (finished, completion) = oneshot::channel();
         let collection_id = scopes.collection_id;
+        let environment_id = scopes.environment_id;
         self.record_history(&draft);
         let worker = thread::Builder::new()
             .name("prestman-grpc".into())
@@ -442,7 +456,13 @@ impl Workspace {
                             return false;
                         };
                         for update in update {
-                            view.apply_grpc_update(index, collection_id, update, cx);
+                            view.apply_grpc_update(
+                                index,
+                                collection_id,
+                                environment_id,
+                                update,
+                                cx,
+                            );
                         }
                         if index == view.selected {
                             view.load_response(window, cx);
@@ -457,7 +477,10 @@ impl Workspace {
             }
         });
         let state = &mut self.requests[self.selected];
-        state.response = RequestResponse::Sending { _task: task };
+        state.response = RequestResponse::Sending {
+            _task: task,
+            http_cancel: None,
+        };
         state.script_report = Report::default();
         state.grpc_state.run = Some(ActiveCall {
             sender: Some(sender),
@@ -477,6 +500,7 @@ impl Workspace {
         &mut self,
         index: usize,
         collection_id: Option<usize>,
+        environment_id: Option<Uuid>,
         update: CallUpdate,
         cx: &mut Context<Self>,
     ) {
@@ -511,7 +535,12 @@ impl Workspace {
             }
             CallUpdate::Finished(execution) => {
                 state.run = None;
-                self.apply_script_mutations(collection_id, &execution.mutations, cx);
+                self.apply_script_mutations(
+                    collection_id,
+                    environment_id,
+                    &execution.mutations,
+                    cx,
+                );
                 let entry = &mut self.requests[index];
                 entry.script_report = execution.report;
                 entry.response = match execution.response {
@@ -520,12 +549,7 @@ impl Workspace {
                             response.headers.clone_from(&entry.grpc_state.metadata);
                         }
                         let highlight = (response.is_json && response.body.len() <= 256 * 1024)
-                            .then(|| {
-                                ResponseHighlight::json(
-                                    &response.body,
-                                    &*Theme::global(cx).highlight_theme,
-                                )
-                            });
+                            .then(|| ResponseHighlight::json(&response.body));
                         RequestResponse::Finished {
                             response,
                             highlight,

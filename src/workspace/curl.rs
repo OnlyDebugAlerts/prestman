@@ -28,8 +28,15 @@ impl Workspace {
         // Replace HTTP fields while retaining the request's identity, folder and scripts.
         let entry = &mut self.requests[index];
         imported.name = entry.draft.name.clone();
+        imported.description = entry.draft.description.clone();
         imported.pre_request_script = entry.draft.pre_request_script.clone();
         imported.post_response_script = entry.draft.post_response_script.clone();
+        imported
+            .imported_scripts
+            .clone_from(&entry.draft.imported_scripts);
+        imported
+            .response_examples
+            .clone_from(&entry.draft.response_examples);
         entry.replace_draft(imported);
         entry.response = RequestResponse::Idle;
         entry.script_report = Report::default();

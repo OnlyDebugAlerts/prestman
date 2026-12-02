@@ -52,12 +52,23 @@ pub fn document(visualization: &Visualization) -> Result<String> {
 </script></head><body>{}</body></html>"#,
         visualization.html
     );
-    let srcdoc = script_string(&child)?;
+    frame(&child, "Visualizer", "allow-scripts")
+}
+
+pub fn preview(html: &str) -> Result<String> {
+    let child = format!(
+        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">{html}"#
+    );
+    frame(&child, "HTML response", "")
+}
+
+fn frame(child: &str, title: &str, sandbox: &str) -> Result<String> {
+    let srcdoc = script_string(child)?;
     Ok(format!(
         r#"<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body,iframe{{width:100%;height:100%;margin:0;border:0;display:block;background:white;overflow:hidden}}</style>
-</head><body><iframe id="visualizer" title="Visualizer" sandbox="allow-scripts"></iframe>
+</head><body><iframe id="visualizer" title="{title}" sandbox="{sandbox}"></iframe>
 <script>document.getElementById('visualizer').srcdoc = {srcdoc};</script></body></html>"#
     ))
 }
@@ -105,5 +116,24 @@ mod tests {
         ] {
             assert!(!allow_navigation(url), "{url}");
         }
+    }
+
+    #[test]
+    fn http_preview_keeps_untrusted_markup_inside_a_restricted_frame() -> Result<()> {
+        let html = "<!doctype html><h1>Response</h1><script>window.parent.alert(1)</script>";
+        let page = preview(html)?;
+        assert!(page.contains(r#"title="HTML response" sandbox="""#));
+        assert_eq!(page.matches("<script>").count(), 1);
+        let encoded = page
+            .split(".srcdoc = ")
+            .nth(1)
+            .unwrap()
+            .split(";</script>")
+            .next()
+            .unwrap();
+        let child: String = serde_json::from_str(encoded)?;
+        assert!(child.contains("default-src 'none'"));
+        assert!(child.ends_with(html));
+        Ok(())
     }
 }

@@ -34,7 +34,7 @@ fn cloud_request_resolves_and_updates_linked_local_workspace_variables() -> Resu
     let globals = [variable("base_url", "https://example.test")];
     let mut environment = vec![variable("auth_token", "local-token")];
     let scopes = Scopes::for_cloud(true, &globals, &environment);
-    let client = Client::new();
+    let client = http::client()?;
     let execution = execute_with(&client, request.clone(), scopes, |outgoing, _, _, _| {
         assert_eq!(outgoing.url, "https://example.test/users");
         assert_eq!(
@@ -49,6 +49,7 @@ fn cloud_request_resolves_and_updates_linked_local_workspace_variables() -> Resu
             elapsed: Duration::ZERO,
             body_bytes: 0,
             is_json: false,
+            is_html: false,
             body: "".into(),
             raw_body: "".into(),
             headers: String::new(),
@@ -223,10 +224,11 @@ paths:
     original.post_response_script = r#"
         pm.test('path is resolved', () => pm.expect(String(pm.request.url)).to.include('/themes/dark%20theme'));
     "#.into();
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = Client::from_builder(
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5)),
+    )?;
     let execution = execute(
         &client,
         original.clone(),
@@ -394,7 +396,7 @@ fn evaluate(
     scopes: &Scopes,
 ) -> Result<(Output, Option<String>)> {
     run(
-        &Client::new(),
+        &http::client()?,
         source,
         "Pre-request",
         &Request {
@@ -420,6 +422,7 @@ fn post_response_item_tokens_are_written_to_environment_scope() -> Result<()> {
         elapsed: Duration::from_millis(1),
         body_bytes: body.len(),
         is_json: true,
+        is_html: false,
         body: body.clone().into(),
         raw_body: body.into(),
         headers: String::new(),
@@ -442,7 +445,7 @@ fn post_response_item_tokens_are_written_to_environment_scope() -> Result<()> {
         console.log(`IDs: ${ids.join(", ")}`);
     "#;
     let (output, error) = run(
-        &Client::new(),
+        &http::client()?,
         source,
         "Post-response",
         &Request::default(),
@@ -556,6 +559,7 @@ fn chai_assertions_async_tests_and_raw_response_are_supported() -> Result<()> {
         elapsed: Duration::from_millis(12),
         body_bytes: 11,
         is_json: true,
+        is_html: false,
         body: "{\n  \"ok\": true\n}".into(),
         raw_body: r#"{"ok":true}"#.into(),
         headers: "content-type: application/json\nx-test: yes".into(),
@@ -598,7 +602,7 @@ fn syntax_errors_exceptions_and_infinite_loops_are_reported() -> Result<()> {
         assert!(error.is_some(), "{source}");
     }
     let (output, error) = run(
-        &Client::new(),
+        &http::client()?,
         "console.log('before'); while (true) {}",
         "Pre-request",
         &Request::default(),
@@ -609,7 +613,7 @@ fn syntax_errors_exceptions_and_infinite_loops_are_reported() -> Result<()> {
     assert!(error.unwrap().contains("execution limit"));
     assert_eq!(output.logs[0].message, "before");
     let execution = execute(
-        &Client::new(),
+        &http::client()?,
         Request {
             pre_request_script: "throw new Error('stop');".into(),
             post_response_script: "pm.globals.set('wrong', 'yes');".into(),
@@ -671,10 +675,11 @@ fn pre_request_can_fetch_a_token_and_post_response_retains_http_response_on_erro
         }
         Ok(())
     });
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = Client::from_builder(
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5)),
+    )?;
     let request = Request {
         url: format!("http://{address}/main?token={{{{token}}}}"),
         pre_request_script: format!(r#"
@@ -741,10 +746,11 @@ fn bundled_example_scripts_pass_all_seven_checks_against_local_http() -> Result<
         )?;
         Ok(())
     });
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = Client::from_builder(
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5)),
+    )?;
     let execution = execute(
         &client,
         Request {

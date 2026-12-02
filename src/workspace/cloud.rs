@@ -199,7 +199,11 @@ impl Workspace {
             .map(|mounted| mounted.cache.use_local_workspace_variables)
     }
 
-    pub(super) fn toggle_team_local_workspace_variables(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_team_local_workspace_variables(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mounted) = &mut self.cloud.mounted else {
             return;
         };
@@ -210,6 +214,7 @@ impl Workspace {
             format!("Could not update the local workspace variable setting. {error:#}")
         });
         self.variable_hover = None;
+        self.refresh_environment_schema(window, cx);
         cx.notify();
     }
 
@@ -842,6 +847,18 @@ impl Workspace {
             workspace: team.id,
         })?;
         self.remember_request_view();
+        for entry in &mut self.requests {
+            if matches!(
+                entry.response,
+                RequestResponse::Sending {
+                    http_cancel: Some(_),
+                    ..
+                }
+            ) {
+                entry.response = RequestResponse::Cancelled;
+                entry.view.response = Pane::Body;
+            }
+        }
         self.cloud.local = Some(LocalView {
             sidebar: self.local_sidebar(false),
             requests: std::mem::take(&mut self.requests),
@@ -1363,12 +1380,39 @@ impl Workspace {
 
     pub(super) fn save_linked_script_variables(
         &mut self,
+        environment_id: Option<Uuid>,
         mutations: &[scripting::Mutation],
     ) -> Result<()> {
         ensure!(
             self.team_uses_local_workspace_variables() == Some(true),
             "Enable Settings → Use Local workspace variables first."
         );
+        let mut globals = self.global_variables.clone();
+        let mut environments = self.environments.clone();
+        for mutation in mutations {
+            match mutation.scope.as_str() {
+                "globals" => mutation.apply(&mut globals),
+                "environment" => {
+                    if let Some(variables) = environments.variables_mut(environment_id) {
+                        mutation.apply(variables);
+                    }
+                }
+                _ => anyhow::bail!(
+                    "Cloud scripts can save only linked Globals and Environment variables."
+                ),
+            }
+        }
+        self.save_linked_variables(&globals, &environments)?;
+        self.global_variables = globals;
+        self.environments = environments;
+        Ok(())
+    }
+
+    pub(super) fn save_linked_variables(
+        &self,
+        globals: &[Variable],
+        environments: &Environments,
+    ) -> Result<()> {
         let local = self
             .cloud
             .local
@@ -1378,27 +1422,13 @@ impl Workspace {
             .storage
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
-        let mut globals = self.global_variables.clone();
-        let mut environment = self.environment_variables.clone();
-        for mutation in mutations {
-            match mutation.scope.as_str() {
-                "globals" => mutation.apply(&mut globals),
-                "environment" => mutation.apply(&mut environment),
-                _ => anyhow::bail!(
-                    "Cloud scripts can save only linked Globals and Environment variables."
-                ),
-            }
-        }
         storage.save(
             &local.collections,
-            &globals,
-            &environment,
+            globals,
+            environments,
             local.requests.iter().filter_map(Entry::stored),
             local.sidebar.clone(),
-        )?;
-        self.global_variables = globals;
-        self.environment_variables = environment;
-        Ok(())
+        )
     }
 }
 

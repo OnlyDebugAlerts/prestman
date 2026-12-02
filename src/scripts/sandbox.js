@@ -12,16 +12,18 @@
     const errorText = error => error && error.message ? error.message : String(error);
     function scope(scopeName, rows) {
         const values = new Map(rows.filter(row => row.enabled).map(row => [row.name, row.value]));
-        const checkCloudWrite = () => {
-            if (input.scopes.cloud_linked === null || scopeName === "locals") return;
-            if (scopeName === "collection") throw new Error("Cloud scripts can save variables through pm.environment or pm.globals linked to Local workspace");
-            if (!input.scopes.cloud_linked) throw new Error("Enable Settings → Use Local workspace variables first");
+        const checkWrite = () => {
+            if (input.scopes.cloud_linked !== null && scopeName !== "locals") {
+                if (scopeName === "collection") throw new Error("Cloud scripts can save variables through pm.environment or pm.globals linked to Local workspace");
+                if (!input.scopes.cloud_linked) throw new Error("Enable Settings → Use Local workspace variables first");
+            }
+            if (scopeName === "environment" && input.scopes.environment_unselected) throw new Error("Select an environment before saving environment variables");
         };
         const api = {
             get: name => values.get(String(name)),
             has: name => values.has(String(name)),
             set(name, value) {
-                checkCloudWrite();
+                checkWrite();
                 name = String(name); value = text(value);
                 if (!name.trim() || /[{}]/.test(name)) throw new Error("Enter a non-empty variable name without braces");
                 if (scopeName === "collection" && input.scopes.collection_id === null) throw new Error("Move this request to a collection to save collection variables");
@@ -29,13 +31,13 @@
                 if (scopeName !== "locals") mutations.push({scope: scopeName, name, value});
             },
             unset(name) {
-                checkCloudWrite();
+                checkWrite();
                 if (scopeName === "collection" && input.scopes.collection_id === null) throw new Error("This request does not belong to a collection");
                 name = String(name); values.delete(name);
                 if (scopeName !== "locals") mutations.push({scope: scopeName, name, value: null});
             },
             clear() {
-                checkCloudWrite();
+                checkWrite();
                 for (const name of [...values.keys()]) api.unset(name);
             },
             toObject: () => Object.fromEntries(values),
@@ -179,21 +181,24 @@
         request.metadata = request.headers;
         request.messages = messages(data === "" ? [] : [data]);
     }
-    if (input.request.graphql) {
+    const graphql = input.request.graphql || (input.request.body_kind === "graphql"
+        ? input.request.body_graphql || {variables: "", operation_name: ""}
+        : null);
+    if (graphql) {
         Object.defineProperty(request, "query", {
             get: () => request.body.raw,
             set: value => { request.body.raw = text(value); },
         });
-        request.variables = input.request.graphql.variables;
-        request.operationName = input.request.graphql.operation_name;
+        request.variables = graphql.variables;
+        request.operationName = graphql.operation_name;
     }
     function exportRequest() {
         const exported = {...input.request, method: request.method, url: String(request.url),
             headers: request.headers.all().map(row => ({name: row.key, value: row.value, enabled: !row.disabled})),
             body: request.body.raw, query: [],
             path_variables: request.url.variables ? request.url.variables.all().map(row => ({name: row.key, value: row.value, enabled: !row.disabled})) : input.request.path_variables || []};
-        if (input.request.graphql) {
-            exported.graphql = {
+        if (graphql) {
+            exported[input.request.graphql ? "graphql" : "body_graphql"] = {
                 variables: typeof request.variables === "string" ? request.variables : JSON.stringify(request.variables),
                 operation_name: text(request.operationName),
             };

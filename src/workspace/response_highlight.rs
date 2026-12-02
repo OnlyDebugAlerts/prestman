@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use gpui_kit::{
     Context, HighlightStyle, SharedString, Window,
     component::{
-        highlighter::SyntaxHighlighter,
+        highlighter::{HighlightTheme, SyntaxHighlighter},
         input::{
             EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
         },
@@ -14,12 +14,13 @@ type StyleRun = (Range<usize>, HighlightStyle);
 
 #[derive(Clone)]
 pub(super) struct ResponseHighlight {
-    runs: Arc<[StyleRun]>,
+    dark_runs: Arc<[StyleRun]>,
+    light_runs: Arc<[StyleRun]>,
     folds: Arc<[FoldRange]>,
 }
 
 impl ResponseHighlight {
-    pub(super) fn json(body: &str, theme: &dyn HighlightStyleResolver) -> Self {
+    pub(super) fn json(body: &str) -> Self {
         let text = Rope::from(body);
         let mut highlighter = SyntaxHighlighter::new("json");
         highlighter.update(None, &text, None);
@@ -41,7 +42,12 @@ impl ResponseHighlight {
         }
 
         Self {
-            runs: highlighter.styles(&(0..text.len()), theme).into(),
+            dark_runs: highlighter
+                .styles(&(0..text.len()), &*HighlightTheme::default_dark())
+                .into(),
+            light_runs: highlighter
+                .styles(&(0..text.len()), &*HighlightTheme::default_light())
+                .into(),
             folds: folds.into(),
         }
     }
@@ -64,8 +70,13 @@ impl InputHighlighter for ResponseHighlight {
     }
 
     fn styles(&self, range: &Range<usize>, _: &dyn HighlightStyleResolver) -> Vec<StyleRun> {
-        let first = self.runs.partition_point(|(run, _)| run.end <= range.start);
-        self.runs[first..]
+        let runs = if super::palette::is_dark() {
+            &self.dark_runs
+        } else {
+            &self.light_runs
+        };
+        let first = runs.partition_point(|(run, _)| run.end <= range.start);
+        runs[first..]
             .iter()
             .take_while(|(run, _)| run.start < range.end)
             .map(|(run, style)| (run.start.max(range.start)..run.end.min(range.end), *style))
@@ -81,14 +92,13 @@ impl InputHighlighter for ResponseHighlight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::component::highlighter::HighlightTheme;
 
     #[test]
     fn cached_highlighting_matches_the_editor_near_the_end_of_a_large_json_response() {
         let row = format!("  {{\"key\": \"{}\", \"number\": 42}},\n", "x".repeat(256));
         let body = format!("[\n{}  {{\"последний\": true}}\n]", row.repeat(5000));
         let theme = HighlightTheme::default_dark();
-        let cached = ResponseHighlight::json(&body, &*theme);
+        let cached = ResponseHighlight::json(&body);
         let mut original = SyntaxHighlighter::new("json");
         original.update(None, &Rope::from(body.as_str()), None);
 

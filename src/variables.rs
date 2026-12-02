@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::request::{
-    Authorization, Pair, Request, path_parameter, path_range, prepare_body, replace_query,
+    Authorization, BodyKind, Pair, Request, path_parameter, path_range, replace_query,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +14,78 @@ pub struct Variable {
     pub value: String,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environments {
+    pub profiles: Vec<Environment>,
+    pub active: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environment {
+    pub id: Uuid,
+    pub name: String,
+    pub variables: Vec<Variable>,
+}
+
+impl Environments {
+    pub fn from_legacy(variables: Vec<Variable>) -> Self {
+        let id = Uuid::new_v4();
+        Self {
+            profiles: vec![Environment {
+                id,
+                name: "Default".into(),
+                variables,
+            }],
+            active: Some(id),
+        }
+    }
+
+    pub fn get(&self, id: Uuid) -> Option<&Environment> {
+        self.profiles
+            .iter()
+            .find(|environment| environment.id == id)
+    }
+
+    pub fn active(&self) -> Option<&Environment> {
+        self.active.and_then(|id| self.get(id))
+    }
+
+    pub fn duplicate(
+        &mut self,
+        source_id: Uuid,
+        original: &[Variable],
+        edited: &[Variable],
+    ) -> Option<Uuid> {
+        let source = self.get(source_id)?;
+        let variables = merge_edits(original, edited, &source.variables);
+        let base = format!("{} (copy)", source.name);
+        let mut name = base.clone();
+        let mut number = 2;
+        while self
+            .profiles
+            .iter()
+            .any(|environment| environment.name.eq_ignore_ascii_case(&name))
+        {
+            name = format!("{base} {number}");
+            number += 1;
+        }
+        let id = Uuid::new_v4();
+        self.profiles.push(Environment {
+            id,
+            name,
+            variables,
+        });
+        Some(id)
+    }
+
+    pub fn variables_mut(&mut self, id: Option<Uuid>) -> Option<&mut Vec<Variable>> {
+        self.profiles
+            .iter_mut()
+            .find(|environment| Some(environment.id) == id)
+            .map(|environment| &mut environment.variables)
+    }
 }
 
 fn enabled_by_default() -> bool {
@@ -103,18 +176,33 @@ pub fn resolve_request(
         header.name = resolver.text(&header.name)?;
         header.value = resolver.text(&header.value)?;
     }
-    let body = if let Some(grpc) = &mut outgoing.grpc {
+    if let Some(grpc) = &mut outgoing.grpc {
         grpc.server_name = resolver.text(&grpc.server_name)?;
-        crate::request::strip_json_comments(&outgoing.body)?
-    } else if let Some(graphql) = &mut outgoing.graphql {
+        outgoing.body = resolver.text(&crate::request::strip_json_comments(&outgoing.body)?)?;
+    } else if let Some(graphql) = outgoing.graphql_options_mut() {
         graphql.variables =
             resolver.text(&crate::request::strip_json_comments(&graphql.variables)?)?;
         graphql.operation_name = resolver.text(&graphql.operation_name)?;
-        outgoing.body.clone()
+        outgoing.body = resolver.text(&outgoing.body)?;
     } else {
-        prepare_body(&outgoing.body, &outgoing.headers)?
-    };
-    outgoing.body = resolver.text(&body)?;
+        match outgoing.body_kind {
+            Some(BodyKind::UrlEncoded) => {
+                for pair in &mut outgoing.urlencoded {
+                    resolver.body_pair(pair)?;
+                }
+            }
+            Some(BodyKind::Multipart) => {
+                for part in &mut outgoing.multipart {
+                    resolver.body_pair(&mut part.pair)?;
+                }
+            }
+            Some(BodyKind::BinaryFile) => {
+                outgoing.body_file = resolver.text(&outgoing.body_file)?;
+            }
+            Some(BodyKind::NoBody) => {}
+            _ => outgoing.body = resolver.text(&outgoing.prepare_text_body()?)?,
+        }
+    }
     match &mut outgoing.authorization {
         Authorization::None => {}
         Authorization::Bearer { token } => *token = resolver.text(token)?,
@@ -133,6 +221,14 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    fn body_pair(&mut self, pair: &mut Pair) -> Result<()> {
+        if pair.enabled {
+            pair.name = self.text(&pair.name)?;
+            pair.value = self.text(&pair.value)?;
+        }
+        Ok(())
+    }
+
     fn path_variables(&mut self, url: &str, variables: &[Pair]) -> Result<String> {
         if variables.is_empty() {
             return Ok(url.to_owned());
@@ -279,6 +375,31 @@ mod tests {
             value: value.into(),
             enabled: true,
         }
+    }
+
+    #[test]
+    fn duplicate_environment_uses_editor_values_and_a_unique_name() {
+        let original = vec![variable("host", "dev.test")];
+        let mut environments = Environments::from_legacy(original.clone());
+        let source_id = environments.active.unwrap();
+        let first = environments
+            .duplicate(source_id, &original, &original)
+            .unwrap();
+        assert_eq!(environments.get(first).unwrap().name, "Default (copy)");
+        environments.profiles[1].name = "default (COPY)".into();
+
+        let edited = vec![Variable {
+            enabled: false,
+            ..variable("host", "staging.test")
+        }];
+        let second = environments
+            .duplicate(source_id, &original, &edited)
+            .unwrap();
+        let copy = environments.get(second).unwrap();
+        assert_eq!(copy.name, "Default (copy) 2");
+        assert_eq!(copy.variables, edited);
+        assert_eq!(environments.active, Some(source_id));
+        assert_eq!(environments.get(source_id).unwrap().variables, original);
     }
 
     #[test]

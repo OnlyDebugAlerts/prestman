@@ -1,11 +1,13 @@
 use super::*;
-use crate::request::{Pair, replace_query};
+use crate::request::{MultipartField, Pair, replace_query};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PairKind {
     Query,
     Headers,
     Path,
+    UrlEncoded,
+    Multipart,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +16,7 @@ pub(super) enum RequestPane {
     Body,
     Authorization,
     Scripts,
+    ImportedDetails,
     ServiceDefinition,
     GraphqlVariables,
     GraphqlSchema,
@@ -23,6 +26,7 @@ pub(super) struct PairFields {
     pub(super) enabled: bool,
     pub(super) name: Entity<InputState>,
     pub(super) value: Entity<InputState>,
+    pub(super) file: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -49,6 +53,7 @@ impl PairFields {
             enabled: pair.enabled,
             name,
             value,
+            file: false,
             _subscriptions: subscriptions,
         }
     }
@@ -72,6 +77,8 @@ impl Workspace {
             PairKind::Query => &self.query,
             PairKind::Headers => &self.headers,
             PairKind::Path => &self.path_variables,
+            PairKind::UrlEncoded => &self.urlencoded,
+            PairKind::Multipart => &self.multipart,
         }
     }
 
@@ -80,15 +87,8 @@ impl Workspace {
             PairKind::Query => &mut self.query,
             PairKind::Headers => &mut self.headers,
             PairKind::Path => &mut self.path_variables,
-        }
-    }
-
-    fn pairs_mut(&mut self, kind: PairKind) -> &mut Vec<Pair> {
-        let entry = &mut self.requests[self.selected];
-        match kind {
-            PairKind::Query => &mut entry.draft.query,
-            PairKind::Headers => &mut entry.draft.headers,
-            PairKind::Path => &mut entry.draft.path_variables,
+            PairKind::UrlEncoded => &mut self.urlencoded,
+            PairKind::Multipart => &mut self.multipart,
         }
     }
 
@@ -99,15 +99,30 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let entry = self.active();
-        let pairs = match kind {
+        let pairs: &[Pair] = match kind {
             PairKind::Query => &entry.draft.query,
             PairKind::Headers => &entry.draft.headers,
             PairKind::Path => &entry.draft.path_variables,
+            PairKind::UrlEncoded => &entry.draft.urlencoded,
+            PairKind::Multipart => &[],
         };
         *self.pair_fields_mut(kind) = pairs
             .iter()
             .filter(|pair| !pair.is_blank())
-            .map(|pair| PairFields::new(kind, pair, window, cx))
+            .map(|pair| (pair, false))
+            .chain(
+                (kind == PairKind::Multipart)
+                    .then_some(entry.draft.multipart.as_slice())
+                    .into_iter()
+                    .flatten()
+                    .filter(|field| !field.pair.is_blank())
+                    .map(|field| (&field.pair, field.file)),
+            )
+            .map(|(pair, file)| {
+                let mut fields = PairFields::new(kind, pair, window, cx);
+                fields.file = file;
+                fields
+            })
             .collect();
         self.ensure_pair_placeholder(kind, window, cx);
     }
@@ -198,15 +213,69 @@ impl Workspace {
         self.pairs_changed(kind, window, cx);
     }
 
+    pub(super) fn toggle_multipart_file(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(fields) = self
+            .multipart
+            .iter_mut()
+            .find(|row| row.name.entity_id() == id)
+        {
+            fields.file = !fields.file;
+            fields
+                .value
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.pairs_changed(PairKind::Multipart, window, cx);
+        }
+    }
+
+    pub(super) fn set_multipart_file(
+        &mut self,
+        id: EntityId,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(fields) = self
+            .multipart
+            .iter()
+            .find(|row| row.file && row.name.entity_id() == id)
+        {
+            fields
+                .value
+                .update(cx, |input, cx| input.set_value(path, window, cx));
+            self.pairs_changed(PairKind::Multipart, window, cx);
+        }
+    }
+
     fn pairs_changed(&mut self, kind: PairKind, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_pair_placeholder(kind, window, cx);
         // The spare input row belongs to the UI; it never dirties or gets saved in a request.
-        *self.pairs_mut(kind) = self
+        let rows = self
             .pair_fields(kind)
             .iter()
-            .map(|fields| fields.pair(cx))
-            .filter(|pair| !pair.is_blank())
-            .collect();
+            .filter(|fields| !fields.is_blank(cx));
+        if kind == PairKind::Multipart {
+            self.requests[self.selected].draft.multipart = rows
+                .map(|fields| MultipartField {
+                    pair: fields.pair(cx),
+                    file: fields.file,
+                })
+                .collect();
+        } else {
+            let pairs = rows.map(|fields| fields.pair(cx)).collect();
+            let draft = &mut self.requests[self.selected].draft;
+            match kind {
+                PairKind::Query => draft.query = pairs,
+                PairKind::Headers => draft.headers = pairs,
+                PairKind::Path => draft.path_variables = pairs,
+                PairKind::UrlEncoded => draft.urlencoded = pairs,
+                PairKind::Multipart => unreachable!(),
+            }
+        }
         if kind == PairKind::Query {
             let entry = &mut self.requests[self.selected];
             let url = replace_query(&entry.draft.url, &entry.draft.query);
@@ -215,6 +284,8 @@ impl Workspace {
                 input.set_value(url.clone(), window, cx);
                 input.set_decorations(url_highlight::decorations(&url), cx);
             });
+        } else if kind == PairKind::Headers {
+            self.load_request_body_editor(window, cx);
         }
         cx.notify();
     }

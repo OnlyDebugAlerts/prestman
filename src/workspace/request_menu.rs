@@ -220,15 +220,6 @@ fn collection_item(workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenuItem
     )
 }
 
-fn openapi_item(workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenuItem {
-    item(
-        "Import Swagger / OpenAPI…",
-        workspace,
-        storage_locked(workspace, cx),
-        |view, window, cx| view.open_api_import(window, cx),
-    )
-}
-
 fn storage_locked(workspace: &WeakEntity<Workspace>, cx: &App) -> bool {
     workspace.upgrade().is_none_or(|view| {
         let view = view.read(cx);
@@ -240,50 +231,64 @@ pub(super) fn build_add(menu: PopupMenu, workspace: WeakEntity<Workspace>, cx: &
     request_types(menu, &workspace, None)
         .separator()
         .item(collection_item(&workspace, cx))
+        .item(item(
+            "Import collections…",
+            &workspace,
+            false,
+            |view, window, cx| view.open_import_settings(window, cx),
+        ))
 }
 
-pub(super) fn build_settings(
+pub(super) fn build_environments(
     menu: PopupMenu,
     workspace: WeakEntity<Workspace>,
     cx: &App,
 ) -> PopupMenu {
-    let use_local_variables = workspace
-        .upgrade()
-        .and_then(|view| view.read(cx).team_uses_local_workspace_variables());
-    let menu = match use_local_variables {
-        Some(enabled) => menu.item(
-            item(
-                "Use Local workspace variables",
-                &workspace,
-                false,
-                |view, _, cx| view.toggle_team_local_workspace_variables(cx),
-            )
-            .checked(enabled),
-        ),
-        None => menu
-            .item(item("Globals", &workspace, false, |view, window, cx| {
-                view.edit_variables(VariableScope::Global, window, cx);
-            }))
-            .item(item(
-                "Environment",
-                &workspace,
-                false,
-                |view, window, cx| {
-                    view.edit_variables(VariableScope::Environment, window, cx);
-                },
-            )),
+    let Some(view) = workspace.upgrade() else {
+        return menu;
     };
-    menu.separator()
-        .item(openapi_item(&workspace, cx))
-        .separator()
-        .item(item(
-            format!("Check for updates… (v{})", crate::updater::VERSION),
-            &workspace,
-            workspace
-                .upgrade()
-                .is_none_or(|view| !view.read(cx).updates.can_check()),
-            |view, window, cx| view.check_for_updates(true, window, cx),
-        ))
+    let view = view.read(cx);
+    let active = view.environments.active;
+    let locked = view.storage.is_err();
+    let selection = |name, id| {
+        item(name, &workspace, locked, move |view, window, cx| {
+            view.select_environment(id, window, cx);
+        })
+        .checked(active == id)
+    };
+    let mut menu = menu
+        .min_w(px(210.))
+        .max_w(px(300.))
+        .max_h(px(384.))
+        .scrollable(true)
+        .item(selection("No environment".to_owned(), None));
+    for environment in &view.environments.profiles {
+        menu = menu.item(selection(environment.name.clone(), Some(environment.id)));
+    }
+    if !view.in_team() {
+        menu = menu
+            .separator()
+            .item(item(
+                "New environment…",
+                &workspace,
+                locked,
+                |view, window, cx| {
+                    view.edit_variables(VariableScope::Environment(None), window, cx);
+                },
+            ))
+            .item(item(
+                "Edit environment…",
+                &workspace,
+                locked || active.is_none(),
+                move |view, window, cx| {
+                    view.edit_variables(VariableScope::Environment(active), window, cx);
+                },
+            ))
+            .item(item("Globals", &workspace, locked, |view, window, cx| {
+                view.edit_variables(VariableScope::Global, window, cx);
+            }));
+    }
+    menu
 }
 
 pub(super) fn build_sidebar(

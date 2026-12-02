@@ -38,8 +38,8 @@ pm.environment.set('token', pm.response.json().token);
 console.log('Response time:', pm.response.responseTime, 'ms');
 ```
 
-В следующем запросе укажите `{{token}}`, например в Bearer Token. **Settings → Environment** открывает общее окружение приложения.
-Глобальные переменные доступны в меню настроек внизу слева → **Globals**.
+В следующем запросе укажите `{{token}}`, например в Bearer Token. Перед отправкой выберите окружение в верхней панели. Для создания используйте **New environment…**.
+Глобальные переменные доступны через пункт **Globals** в меню окружений справа вверху.
 Environment, Globals и переменные коллекции сохраняются автоматически после
 выполнения скриптов. `pm.variables.set` создаёт временную локальную переменную:
 она доступна в pre-script, отправляемом запросе и post-script одного запуска.
@@ -111,7 +111,7 @@ PASS/FAIL и ошибки скриптов, а **Console** (терминал) �
 сообщений по 8192 символа на этап; допускается до 1000 тестов на этап.
 
 Это совместимая часть Postman Sandbox API для отдельных HTTP-запросов. Скрипты
-коллекций/папок, Collection Runner, несколько именованных окружений, npm-пакеты
+коллекций/папок, Collection Runner, npm-пакеты
 кроме Chai и CryptoJS, Node.js API, файловая система, `fetch`, таймеры, cookies API, Vault и
 JSON Schema assertions пока не поддерживаются. Основной и дополнительные
 HTTP-запросы используют HTTP-клиент приложения; дополнительные запросы выполняются
@@ -126,7 +126,7 @@ Chai 4.5.0 включён в `assets/vendor/chai.js` из npm-пакета `chai
 
 Для проверки без внешнего API используйте [готовые pre/post scripts и локальный сервер](../examples/scripts/README.md): ожидается **7/7 tests passed**.
 
-`pm.environment.set(name, value)` сохраняет переменную в **Local workspace → Settings → Environment**. Командному скрипту для чтения и записи `pm.environment` и `pm.globals` нужно включить **Settings → Use Local workspace variables** в Cloud. Эти изменения доступны и другим запросам, использующим те же локальные переменные. Запись в `pm.collectionVariables` доступна для локальных коллекций. `pm.variables.set` задаёт значение на время текущего запроса. `console.log()` отображается отдельно через иконку **Console** внизу справа в панели ответа.
+`pm.environment.set(name, value)` сохраняет переменную в окружении, выбранном при отправке запроса. Для записи через `pm.environment` должно быть выбрано окружение. Командному скрипту для чтения и записи `pm.environment` и `pm.globals` нужно включить **Settings → Use Local workspace variables** в Cloud. Эти изменения доступны и другим запросам, использующим те же локальные переменные. Запись в `pm.collectionVariables` доступна для локальных коллекций. `pm.variables.set` задаёт значение на время текущего запроса. `console.log()` отображается отдельно через иконку **Console** внизу справа в панели ответа.
 
 ## CryptoJS
 

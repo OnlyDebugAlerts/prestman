@@ -8,13 +8,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use reqwest::blocking::Client;
 use rquickjs::{CatchResultExt, Context, Function, Promise, Runtime, context::EvalOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    http::{self, Response},
+    http::{self, Client, Response},
     request::{Request, query_rows},
     variables::{Variable, resolve_request},
 };
@@ -31,6 +30,9 @@ pub struct Scopes {
     pub collection: Vec<Variable>,
     pub folder: Vec<Variable>,
     pub environment: Vec<Variable>,
+    pub environment_unselected: bool,
+    #[serde(skip)]
+    pub environment_id: Option<uuid::Uuid>,
     // None is Local workspace. A team workspace opts in to access both scopes.
     pub cloud_linked: Option<bool>,
     pub locals: BTreeMap<String, String>,
@@ -192,6 +194,8 @@ pub fn execute_with(
     let pre = request.pre_request_script.clone();
     let post = request.post_response_script.clone();
     let mut outgoing = request;
+    outgoing.imported_scripts.clear();
+    outgoing.response_examples.clear();
     let mut report = Report::default();
     let mut mutations = Vec::new();
     let response = (|| -> Result<Response> {
@@ -221,13 +225,13 @@ pub fn execute_with(
             .filter(|source| !source.trim().is_empty());
         let mut on_message = |message: &str| {
             let source = on_message_source.expect("message script is configured");
-            // reqwest's blocking client may be called by the script. Keep it outside
+            // A script may block on the HTTP runtime. Keep it outside
             // the gRPC worker's Tokio context while preserving message order.
             let result = std::thread::scope(|thread| {
                 thread
                     .spawn(|| {
                         run_script(
-                            client,
+                            Some(client),
                             source,
                             "On message",
                             &outgoing,
@@ -346,7 +350,7 @@ fn run(
     timeout: Duration,
 ) -> Result<(Output, Option<String>)> {
     run_script(
-        client,
+        Some(client),
         source,
         phase,
         request,
@@ -362,8 +366,24 @@ enum ScriptData<'a> {
     Message(&'a str),
 }
 
+pub(crate) fn preview_tests(source: &str, response: &Response) -> Result<Vec<TestResult>> {
+    let (output, error) = run_script(
+        None,
+        source,
+        "Preview",
+        &Request::default(),
+        ScriptData::Response(response),
+        &Scopes::default(),
+        SCRIPT_TIMEOUT,
+    )?;
+    if let Some(error) = error {
+        bail!("{error}");
+    }
+    Ok(output.tests)
+}
+
 fn run_script(
-    client: &Client,
+    client: Option<&Client>,
     source: &str,
     phase: &str,
     request: &Request,
@@ -379,7 +399,11 @@ fn run_script(
     let limit = Arc::new(AtomicU64::new(timeout.as_micros() as u64));
     runtime.set_interrupt_handler(Some(Box::new({
         let limit = limit.clone();
-        move || started.elapsed().as_micros() as u64 >= limit.load(Ordering::Relaxed)
+        let cancel = client.map(|client| client.cancellation().clone());
+        move || {
+            cancel.as_ref().is_some_and(|cancel| cancel.is_cancelled())
+                || started.elapsed().as_micros() as u64 >= limit.load(Ordering::Relaxed)
+        }
     })));
     let context = Context::full(&runtime).context("Could not create the JavaScript context")?;
     context.with(|ctx| -> Result<_> {
@@ -424,17 +448,20 @@ fn run_script(
             "scopes": scopes, "phase": phase});
         ctx.globals()
             .set("__inputJSON", serde_json::to_string(&input)?)?;
-        let client = client.clone();
+        let client = client.cloned();
         ctx.globals().set(
             "__sendRequest",
             Function::new(ctx.clone(), move |input: String| -> String {
                 let response = (|| -> Result<_> {
+                    let client = client
+                        .as_ref()
+                        .context("Network access is disabled in test previews")?;
                     let request: Request = serde_json::from_str(&input)?;
                     let remaining = deadline
                         .checked_duration_since(Instant::now())
                         .context("Script timed out")?;
                     Ok(response_data(&http::send_with_timeout(
-                        &client, request, remaining,
+                        client, request, remaining,
                     )?))
                 })();
                 match response {

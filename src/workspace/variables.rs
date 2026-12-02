@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum VariableScope {
     Global,
-    Environment,
+    Environment(Option<Uuid>),
     Collection(usize),
 }
 
@@ -12,6 +12,8 @@ pub(super) struct VariableEditor {
     pub(super) fields: Vec<VariableFields>,
     pub(super) error: Option<String>,
     pub(super) original: Vec<Variable>,
+    pub(super) environment_name: Option<Entity<InputState>>,
+    pub(super) confirm_delete: bool,
 }
 
 pub(super) struct VariableFields {
@@ -66,6 +68,49 @@ impl VariableFields {
 }
 
 impl VariableEditor {
+    pub(super) fn save_environment(
+        &self,
+        id: Option<Uuid>,
+        environments: &mut Environments,
+        variables: Vec<Variable>,
+        cx: &App,
+    ) -> anyhow::Result<()> {
+        let name = self
+            .environment_name
+            .as_ref()
+            .expect("environment editor has a name field")
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        anyhow::ensure!(!name.is_empty(), "Enter an environment name.");
+        anyhow::ensure!(
+            !environments.profiles.iter().any(|environment| {
+                Some(environment.id) != id && environment.name.eq_ignore_ascii_case(&name)
+            }),
+            "An environment named {name} already exists."
+        );
+        if let Some(id) = id {
+            let environment = environments
+                .profiles
+                .iter_mut()
+                .find(|environment| environment.id == id)
+                .ok_or_else(|| anyhow::anyhow!("The edited environment no longer exists."))?;
+            environment.name = name;
+            environment.variables =
+                crate::variables::merge_edits(&self.original, &variables, &environment.variables);
+        } else {
+            let id = Uuid::new_v4();
+            environments.profiles.push(crate::variables::Environment {
+                id,
+                name,
+                variables,
+            });
+            environments.active = Some(id);
+        }
+        Ok(())
+    }
+
     pub(super) fn variables(&self, cx: &App) -> anyhow::Result<Vec<Variable>> {
         let variables = self
             .fields
@@ -106,8 +151,14 @@ impl Workspace {
         self.variable_hover = None;
         self.openapi_import = None;
         let variables = match scope {
-            VariableScope::Global => &self.global_variables,
-            VariableScope::Environment => &self.environment_variables,
+            VariableScope::Global => self.global_variables.as_slice(),
+            VariableScope::Environment(Some(id)) => {
+                let Some(environment) = self.environments.get(id) else {
+                    return;
+                };
+                environment.variables.as_slice()
+            }
+            VariableScope::Environment(None) => &[],
             VariableScope::Collection(id) => {
                 let Some(collection) = self
                     .collections
@@ -116,10 +167,10 @@ impl Workspace {
                 else {
                     return;
                 };
-                &collection.variables
+                collection.variables.as_slice()
             }
         };
-        let original = variables.clone();
+        let original = variables.to_vec();
         let mut fields = variables
             .iter()
             .map(|variable| VariableFields::new(variable, window, cx))
@@ -127,12 +178,33 @@ impl Workspace {
         if fields.last().is_none_or(|fields| !fields.is_blank(cx)) {
             fields.push(VariableFields::new(&Variable::default(), window, cx));
         }
-        fields[0].name.read(cx).focus_handle(cx).focus(window, cx);
+        let environment_name = match scope {
+            VariableScope::Environment(id) => {
+                let name = id
+                    .and_then(|id| self.environments.get(id))
+                    .map(|environment| environment.name.clone())
+                    .unwrap_or_default();
+                Some(cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("Environment name")
+                        .default_value(name)
+                }))
+            }
+            _ => None,
+        };
+        environment_name
+            .as_ref()
+            .unwrap_or(&fields[0].name)
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
         self.variable_editor = Some(VariableEditor {
             scope,
             fields,
             error: None,
             original,
+            environment_name,
+            confirm_delete: false,
         });
         self.sync_visualizer(window, cx);
         self.save_error = None;
@@ -224,9 +296,21 @@ impl Workspace {
                 return;
             }
         };
+        if let VariableScope::Environment(id) = scope {
+            let mut next = self.environments.clone();
+            if let Err(error) = editor.save_environment(id, &mut next, variables, cx) {
+                editor.error = Some(error.to_string());
+                cx.notify();
+            } else if self.persist_environments(next, window, cx) {
+                self.close_variables(window, cx);
+            } else if let Some(editor) = &mut self.variable_editor {
+                editor.error = self.save_error.clone();
+            }
+            return;
+        }
         let destination = match scope {
             VariableScope::Global => &mut self.global_variables,
-            VariableScope::Environment => &mut self.environment_variables,
+            VariableScope::Environment(_) => unreachable!(),
             VariableScope::Collection(id) => {
                 let Some(collection) = self
                     .collections
@@ -243,7 +327,7 @@ impl Workspace {
         if !self.persist("Could not save variables", cx) {
             match scope {
                 VariableScope::Global => self.global_variables = previous,
-                VariableScope::Environment => self.environment_variables = previous,
+                VariableScope::Environment(_) => unreachable!(),
                 VariableScope::Collection(id) => {
                     if let Some(collection) = self
                         .collections
@@ -260,5 +344,116 @@ impl Workspace {
             return;
         }
         self.close_variables(window, cx);
+    }
+
+    pub(super) fn select_environment(
+        &mut self,
+        id: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.variable_editor.is_some()
+            || self.team_uses_local_workspace_variables() == Some(false)
+            || self.environments.active == id
+            || id.is_some_and(|id| self.environments.get(id).is_none())
+        {
+            return;
+        }
+        let mut next = self.environments.clone();
+        next.active = id;
+        self.persist_environments(next, window, cx);
+    }
+
+    pub(super) fn duplicate_environment(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.in_team() {
+            return;
+        }
+        let Some(editor) = self
+            .variable_editor
+            .as_mut()
+            .filter(|editor| editor.scope == VariableScope::Environment(Some(id)))
+        else {
+            return;
+        };
+        let mut next = self.environments.clone();
+        let duplicate = editor.variables(cx).and_then(|variables| {
+            next.duplicate(id, &editor.original, &variables)
+                .ok_or_else(|| anyhow::anyhow!("The edited environment no longer exists."))
+        });
+        match duplicate {
+            Ok(id) => {
+                if self.persist_environments(next, window, cx) {
+                    self.edit_variables(VariableScope::Environment(Some(id)), window, cx);
+                } else if let Some(editor) = &mut self.variable_editor {
+                    editor.error = self.save_error.clone();
+                }
+            }
+            Err(error) => {
+                editor.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn delete_environment(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.environments.clone();
+        next.profiles.retain(|environment| environment.id != id);
+        if next.active == Some(id) {
+            next.active = None;
+        }
+        if self.persist_environments(next, window, cx) {
+            self.close_variables(window, cx);
+        } else if let Some(editor) = &mut self.variable_editor {
+            editor.error = self.save_error.clone();
+        }
+    }
+
+    fn persist_environments(
+        &mut self,
+        next: Environments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = std::mem::replace(&mut self.environments, next);
+        let saved = if self.in_team() {
+            self.save_error = self
+                .save_linked_variables(&self.global_variables, &self.environments)
+                .err()
+                .map(|error| format!("Could not save environments. {error:#}"));
+            self.save_error.is_none()
+        } else {
+            self.persist("Could not save environments", cx)
+        };
+        if saved {
+            self.variable_hover = None;
+            self.refresh_environment_schema(window, cx);
+        } else {
+            self.environments = previous;
+        }
+        cx.notify();
+        saved
+    }
+
+    pub(super) fn refresh_environment_schema(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active().draft.grpc.is_some() {
+            self.sync_grpc_methods(window, cx);
+            self.discover_grpc_methods_if_needed(true, window, cx);
+        } else if self.active().draft.graphql.is_some() {
+            self.sync_graphql_schema(window, cx);
+        }
     }
 }

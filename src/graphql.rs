@@ -1,9 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 
 use crate::{
-    http,
+    http::{self, Client},
     request::{GraphqlOptions, Request, strip_json_comments},
 };
 

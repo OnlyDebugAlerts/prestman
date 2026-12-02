@@ -1,7 +1,9 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+mod ai;
 mod app_assets;
 mod cloud;
+mod collection_import;
 mod curl_import;
 #[cfg(target_os = "macos")]
 mod desktop_icon;
@@ -36,8 +38,6 @@ fn main() {
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/Inter.ttf"))])
             .expect("Could not load the bundled Inter font");
-        workspace::set_theme(cx);
-        workspace::bind_keys(cx);
         #[cfg(target_os = "macos")]
         cx.set_menus([Menu::new("Prestman").items([MenuItem::action(
             "Quit Prestman",

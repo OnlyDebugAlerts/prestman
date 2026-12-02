@@ -5,14 +5,14 @@ fn save_drafts(
     storage: &Storage,
     collections: &[Collection],
     globals: &[Variable],
-    environment: &[Variable],
+    environments: &Environments,
     entries: &mut [Entry],
     sidebar: SidebarState<usize>,
 ) -> Result<()> {
     storage.save(
         collections,
         globals,
-        environment,
+        environments,
         entries.iter().map(|entry| StoredRequest {
             collection_id: entry.collection_id,
             request: &entry.draft,
@@ -57,7 +57,7 @@ impl Workspace {
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let mut collections = self.collections.clone();
         let mut globals = self.global_variables.clone();
-        let mut environment = self.environment_variables.clone();
+        let mut environments = self.environments.clone();
         let mut variable_error = None;
         if let Some(editor) = &self.variable_editor {
             match editor.variables(cx) {
@@ -66,12 +66,10 @@ impl Workspace {
                         globals =
                             crate::variables::merge_edits(&editor.original, &variables, &globals)
                     }
-                    VariableScope::Environment => {
-                        environment = crate::variables::merge_edits(
-                            &editor.original,
-                            &variables,
-                            &environment,
-                        )
+                    VariableScope::Environment(id) => {
+                        variable_error = editor
+                            .save_environment(id, &mut environments, variables, cx)
+                            .err();
                     }
                     VariableScope::Collection(id) => {
                         let collection = collections
@@ -125,13 +123,13 @@ impl Workspace {
             storage,
             &collections,
             &globals,
-            &environment,
+            &environments,
             &mut self.requests,
             sidebar,
         )?;
         self.collections = collections;
         self.global_variables = globals;
-        self.environment_variables = environment;
+        self.environments = environments;
         self.next_collection_id = next_collection_id;
         self.collection_edit = None;
         if let Some(error) = variable_error {
@@ -148,7 +146,11 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Collection, Entry, Request, SidebarState, Storage, Variable, save_drafts};
+    use crate::request::{ImportedScript, ResponseExample};
+
+    use super::{
+        Collection, Entry, Environments, Request, SidebarState, Storage, Variable, save_drafts,
+    };
 
     #[test]
     fn exit_save_keeps_all_drafts_scripts_disabled_rows_and_environment_values()
@@ -166,6 +168,18 @@ mod tests {
         changed.body = r#"{"changed":true}"#.into();
         changed.pre_request_script = "pm.variables.set('n', '123');".into();
         changed.post_response_script = "pm.environment.set('kid_id_42', 'kid');".into();
+        changed.description = "Update an item.".into();
+        changed.imported_scripts.push(ImportedScript {
+            location: "Imported collection".into(),
+            phase: "Pre-request".into(),
+            source: "bru.setVar('n', 123);".into(),
+        });
+        changed.response_examples.push(ResponseExample {
+            name: "Updated item".into(),
+            status: Some(200),
+            headers: Vec::new(),
+            body: r#"{"updated":true}"#.into(),
+        });
         changed.path_variables.push(crate::request::Pair {
             name: "code".into(),
             value: "{{theme}}".into(),
@@ -198,11 +212,11 @@ mod tests {
                 variables: Vec::new(),
             },
         ];
-        let environment = [Variable {
+        let environments = Environments::from_legacy(vec![Variable {
             name: "kid_id_42".into(),
             value: "kid".into(),
             enabled: true,
-        }];
+        }]);
         let sidebar = SidebarState {
             collapsed_collections: [1, 2].into_iter().collect(),
             selected_request: Some(1),
@@ -212,7 +226,7 @@ mod tests {
             &storage,
             &collections,
             &[],
-            &environment,
+            &environments,
             &mut entries,
             sidebar.clone(),
         )?;
@@ -223,7 +237,7 @@ mod tests {
         assert_eq!(restored.requests[0].request, changed);
         assert_eq!(restored.requests[1].request, fresh);
         assert_eq!(restored.requests[0].collection_id, Some(1));
-        assert_eq!(restored.environment_variables, environment);
+        assert_eq!(restored.environments, environments);
         assert_eq!(restored.sidebar, sidebar);
         Ok(())
     }
@@ -248,7 +262,7 @@ mod tests {
             &storage,
             &[],
             &[],
-            &[],
+            &Environments::default(),
             &mut entries,
             SidebarState::default(),
         )?;
@@ -261,7 +275,7 @@ mod tests {
             &storage,
             &[],
             &[],
-            &[],
+            &Environments::default(),
             &mut entries,
             SidebarState::default(),
         )

@@ -1,5 +1,7 @@
+mod ai;
 mod auth;
 mod autosave;
+mod body;
 mod cloud;
 mod collection_files;
 mod collections;
@@ -8,11 +10,14 @@ mod graphql;
 mod grpc;
 mod history;
 mod navigation;
+mod palette;
 mod pairs;
 mod request_menu;
 mod response_highlight;
 mod response_links;
 mod scripts;
+mod settings;
+mod shortcuts;
 mod updates;
 mod url_highlight;
 mod variable_hover;
@@ -20,8 +25,8 @@ mod variables;
 mod view;
 mod visualizer;
 
-pub use navigation::{QuitApplication, bind_keys};
-pub use view::set_theme;
+pub use navigation::QuitApplication;
+pub(crate) use settings::Preferences;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -36,29 +41,31 @@ use gpui_kit::{
     },
     *,
 };
-use reqwest::blocking::Client;
+use uuid::Uuid;
 
 use auth::AuthFields;
 use collections::{CollectionEdit, SidebarRow, SidebarTarget};
 use pairs::{PairFields, PairKind, RequestPane};
+use palette::*;
 use response_highlight::ResponseHighlight;
 use scripts::ScriptPhase;
 use variables::{VariableEditor, VariableScope};
 
 use crate::{
-    http::{self, Response},
+    http::{self, Client, Response},
     request::{
         METHODS, Request, format_json_body, merge_path_variables, merge_query_rows, query_rows,
         url_query,
     },
     scripts::{self as scripting, Report, Scopes},
     storage::{Collection, SidebarState, Storage, StoredRequest},
-    variables::Variable,
+    variables::{Environments, Variable},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Body,
+    Preview,
     Messages,
     Visualizer,
     Headers,
@@ -97,7 +104,9 @@ enum RequestResponse {
     Idle,
     Sending {
         _task: Task<()>,
+        http_cancel: Option<tokio_util::sync::DropGuard>,
     },
+    Cancelled,
     Finished {
         response: Response,
         highlight: Option<ResponseHighlight>,
@@ -124,12 +133,14 @@ struct Entry {
     saved: Option<Request>,
     body_editor: Option<RequestBodyEditor>,
     response: RequestResponse,
+    ai_run: Option<std::sync::Arc<crate::ai::Run>>,
     script_report: Report,
     grpc_state: grpc::GrpcState,
     graphql_state: graphql::GraphqlState,
     view: RequestView,
     query_scroll: ScrollHandle,
     headers_scroll: ScrollHandle,
+    body_scroll: ScrollHandle,
 }
 
 impl Entry {
@@ -156,6 +167,7 @@ impl Entry {
             saved,
             body_editor: None,
             response: RequestResponse::Idle,
+            ai_run: None,
             script_report: Report::default(),
             grpc_state: grpc::GrpcState::default(),
             graphql_state: graphql::GraphqlState::default(),
@@ -166,6 +178,7 @@ impl Entry {
             },
             query_scroll: ScrollHandle::new(),
             headers_scroll: ScrollHandle::new(),
+            body_scroll: ScrollHandle::new(),
         }
     }
 
@@ -219,13 +232,14 @@ pub struct Workspace {
     storage: Result<Storage, String>,
     save_error: Option<String>,
     updates: updates::UpdateState,
+    settings: settings::Settings,
     cloud: cloud::CloudState,
     client: Result<Client, String>,
     requests: Vec<Entry>,
     next_request_id: usize,
     collections: Vec<Collection>,
     global_variables: Vec<Variable>,
-    environment_variables: Vec<Variable>,
+    environments: Environments,
     variable_editor: Option<VariableEditor>,
     variable_editor_focus: FocusHandle,
     openapi_import: Option<collection_files::OpenApiImport>,
@@ -247,6 +261,7 @@ pub struct Workspace {
     sidebar_scroll: ScrollHandle,
     sidebar_cursor: Option<SidebarTarget>,
     history: history::HistoryPanel,
+    ai_provider: Option<ai::ProviderFields>,
     name: Entity<InputState>,
     request_rename: Option<RequestRename>,
     url: Entity<TextareaState>,
@@ -257,6 +272,9 @@ pub struct Workspace {
     headers: Vec<PairFields>,
     query: Vec<PairFields>,
     path_variables: Vec<PairFields>,
+    urlencoded: Vec<PairFields>,
+    multipart: Vec<PairFields>,
+    body_file: Entity<InputState>,
     body_format_error: Option<String>,
     pre_script: Entity<EditorState>,
     post_script: Entity<EditorState>,
@@ -267,7 +285,7 @@ pub struct Workspace {
     request_pane: RequestPane,
     response_pane: Pane,
     visualizer: Option<Entity<gpui_webview::WebView>>,
-    visualizer_document: Option<(usize, String)>,
+    visualizer_document: Option<(usize, Pane, String)>,
     visualizer_error: Option<String>,
     exit_saved: bool,
     _subscriptions: Vec<Subscription>,
@@ -279,6 +297,10 @@ impl Workspace {
             Ok((storage, snapshot)) => (Ok(storage), snapshot),
             Err(error) => (Err(format!("{error:#}")), Default::default()),
         };
+        let settings = settings::Settings::load(storage.as_ref());
+        settings.apply_theme(window, cx);
+        navigation::bind_fixed_keys(cx);
+        shortcuts::bind(&settings.preferences.shortcuts, cx);
         let history = history::HistoryPanel::new(storage.as_ref().ok(), window, cx);
         let mut requests = snapshot
             .requests
@@ -330,6 +352,7 @@ impl Workspace {
         let auth = AuthFields::new(window, cx);
         let grpc_fields = grpc::GrpcFields::new(window, cx);
         let graphql_fields = graphql::GraphqlFields::new(window, cx);
+        let body_file = cx.new(|cx| InputState::new(window, cx).placeholder("File path"));
         let response_details = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx).language("").line_number(false);
             editor.set_highlighter_factory(Rc::new(|_| None), cx);
@@ -352,6 +375,14 @@ impl Workspace {
         });
 
         let mut subscriptions = vec![
+            cx.subscribe(&body_file, |this, state, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.requests[this.selected].draft.body_file =
+                        state.read(cx).value().to_string();
+                    this.body_format_error = None;
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&collection_name, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.save_collection_edit(window, cx);
@@ -470,17 +501,23 @@ impl Workspace {
         }));
         subscriptions.push(cx.on_blur(&sidebar_focus, window, |_, _, cx| cx.notify()));
 
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            this.sync_system_theme(window, cx);
+        }));
+        let compact = settings.preferences.layout.compact(window);
+
         let mut workspace = Self {
             storage,
             save_error: None,
             updates: updates::UpdateState::default(),
+            settings,
             cloud: cloud::CloudState::default(),
             client: http::client().map_err(|error| format!("{error:#}")),
             next_request_id: requests.len(),
             requests,
             collections: snapshot.collections,
             global_variables: snapshot.global_variables,
-            environment_variables: snapshot.environment_variables,
+            environments: snapshot.environments,
             variable_editor: None,
             variable_editor_focus: cx.focus_handle(),
             openapi_import: None,
@@ -497,11 +534,12 @@ impl Workspace {
             variables_width: px(420.),
             compact_sidebar_open: false,
             compact_pane: CompactPane::Request,
-            last_compact_layout: Self::compact_layout(window),
+            last_compact_layout: compact,
             sidebar_focus,
             sidebar_scroll: ScrollHandle::new(),
             sidebar_cursor: None,
             history,
+            ai_provider: None,
             name,
             request_rename: None,
             url,
@@ -512,6 +550,9 @@ impl Workspace {
             headers: Vec::new(),
             query: Vec::new(),
             path_variables: Vec::new(),
+            urlencoded: Vec::new(),
+            multipart: Vec::new(),
+            body_file,
             body_format_error: None,
             pre_script,
             post_script,
@@ -646,7 +687,7 @@ impl Workspace {
         if !self.dismiss_cloud_panel() {
             return false;
         }
-        let from_compact_sidebar = self.compact_sidebar_open && Self::compact_layout(window);
+        let from_compact_sidebar = self.compact_sidebar_open && self.compact_layout(window);
         self.compact_sidebar_open = false;
         self.variable_hover = None;
         self.openapi_import = None;
@@ -843,10 +884,15 @@ impl Workspace {
         if let Some(options) = &request.grpc {
             self.grpc_fields.load(options, window, cx);
         }
-        if let Some(options) = &request.graphql {
+        if let Some(options) = request.graphql_options() {
             self.graphql_fields.load(options, window, cx);
+        }
+        if request.graphql.is_some() {
             self.sync_graphql_schema(window, cx);
         }
+        self.body_file.update(cx, |input, cx| {
+            input.set_value(request.body_file.clone(), window, cx);
+        });
         self.pre_script.update(cx, |input, cx| {
             input.set_value(request.pre_request_script.clone(), window, cx)
         });
@@ -867,17 +913,27 @@ impl Workspace {
         self.load_pairs(PairKind::Headers, window, cx);
         self.load_pairs(PairKind::Query, window, cx);
         self.load_pairs(PairKind::Path, window, cx);
+        self.load_pairs(PairKind::UrlEncoded, window, cx);
+        self.load_pairs(PairKind::Multipart, window, cx);
         self.load_response(window, cx);
     }
 
     fn load_request_body_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = &mut self.requests[self.selected];
-        if entry.body_editor.is_some() {
+        let language = if entry.draft.json_body_editor() {
+            "jsonc"
+        } else {
+            ""
+        };
+        if entry
+            .body_editor
+            .as_ref()
+            .is_some_and(|editor| editor.state.read(cx).language_name() == language)
+        {
             return;
         }
         let id = entry.id;
         let draft = &entry.draft;
-        let language = if draft.graphql.is_some() { "" } else { "jsonc" };
         let state = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language(language)
@@ -1092,7 +1148,7 @@ impl Workspace {
             .save(
                 &self.collections,
                 &self.global_variables,
-                &self.environment_variables,
+                &self.environments,
                 self.requests.iter().filter_map(Entry::stored),
                 self.local_sidebar(false),
             )
@@ -1107,15 +1163,24 @@ impl Workspace {
     }
 
     fn variable_scopes_for(&self, group: Option<usize>) -> Scopes {
-        if let Some(linked) = self.team_uses_local_workspace_variables() {
-            return Scopes::for_cloud(linked, &self.global_variables, &self.environment_variables);
+        let environment = self.active_environment();
+        let variables = environment.map_or(&[][..], |environment| environment.variables.as_slice());
+        let mut scopes = match self.team_uses_local_workspace_variables() {
+            Some(linked) => Scopes::for_cloud(linked, &self.global_variables, variables),
+            None => {
+                Scopes::for_request(&self.global_variables, variables, &self.collections, group)
+            }
+        };
+        scopes.environment_unselected = environment.is_none();
+        scopes.environment_id = environment.map(|environment| environment.id);
+        scopes
+    }
+
+    fn active_environment(&self) -> Option<&crate::variables::Environment> {
+        if self.team_uses_local_workspace_variables() == Some(false) {
+            return None;
         }
-        Scopes::for_request(
-            &self.global_variables,
-            &self.environment_variables,
-            &self.collections,
-            group,
-        )
+        self.environments.active()
     }
 
     fn send_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1138,8 +1203,9 @@ impl Workspace {
             return;
         }
         self.sync_path_variables(window, cx);
+        self.requests[self.selected].ai_run = None;
         let client = match &self.client {
-            Ok(client) => client.clone(),
+            Ok(client) => client.cancellable(),
             Err(error) => {
                 self.requests[self.selected].response = RequestResponse::Failed(error.clone());
                 cx.notify();
@@ -1152,28 +1218,56 @@ impl Workspace {
         let scripted = !request.pre_request_script.trim().is_empty()
             || !request.post_response_script.trim().is_empty();
         let scopes = self.variable_scopes();
+        let ai_run = request.graphql.is_none().then(|| {
+            let variables = variable_hover::ai_variable_sources(&request, &scopes);
+            crate::ai::Run::new(
+                request.clone(),
+                self.active_environment().map(|env| env.name.clone()),
+                variables,
+            )
+        });
         let collection_id = scopes.collection_id;
-        let theme = Theme::global(cx).highlight_theme.clone();
+        let environment_id = scopes.environment_id;
+        let cancel = client.cancellation().clone();
+        let http_cancel = Some(cancel.clone().drop_guard());
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let execution = scripting::execute(&client, request, scopes);
+                    let mut ai_run = ai_run;
+                    let execution = if let Some(run) = &mut ai_run {
+                        scripting::execute_with(&client, request, scopes, |request, _, _, _| {
+                            http::send_observed(
+                                &client,
+                                request,
+                                std::time::Duration::from_secs(30),
+                                |request| run.prepared(request),
+                            )
+                        })
+                    } else {
+                        scripting::execute(&client, request, scopes)
+                    };
                     let highlight = execution
                         .response
                         .as_ref()
                         .ok()
                         .filter(|response| response.is_json)
-                        .map(|response| ResponseHighlight::json(&response.body, &*theme));
-                    (execution, highlight)
+                        .map(|response| ResponseHighlight::json(&response.body));
+                    (execution, highlight, ai_run)
                 })
                 .await;
             _ = view.update_in(cx, |view, window, cx| {
-                let Some(index) = view.request_index(id) else {
+                let Some(index) = view.request_index(id).filter(|_| !cancel.is_cancelled()) else {
                     return;
                 };
-                let (execution, highlight) = result;
-                view.apply_script_mutations(collection_id, &execution.mutations, cx);
+                let (execution, highlight, ai_run) = result;
+                view.apply_script_mutations(
+                    collection_id,
+                    environment_id,
+                    &execution.mutations,
+                    cx,
+                );
                 view.requests[index].script_report = execution.report;
+                view.requests[index].ai_run = ai_run.map(std::sync::Arc::new);
                 view.requests[index].response = match execution.response {
                     Ok(response) => RequestResponse::Finished {
                         response,
@@ -1182,6 +1276,19 @@ impl Workspace {
                     },
                     Err(error) => RequestResponse::Failed(error),
                 };
+                let entry = &mut view.requests[index];
+                let is_html = matches!(&entry.response, RequestResponse::Finished { response, .. }
+                    if response.is_html && !response.body.is_empty());
+                let pane = if view.selected == index {
+                    &mut view.response_pane
+                } else {
+                    &mut entry.view.response
+                };
+                match *pane {
+                    Pane::Body if is_html => *pane = Pane::Preview,
+                    Pane::Preview if !is_html => *pane = Pane::Body,
+                    _ => {}
+                }
                 if view.selected == index {
                     if scripted
                         && (!view.requests[index].script_report.errors.is_empty()
@@ -1198,10 +1305,29 @@ impl Workspace {
                 cx.notify();
             });
         });
-        self.requests[self.selected].response = RequestResponse::Sending { _task: task };
+        self.requests[self.selected].response = RequestResponse::Sending {
+            _task: task,
+            http_cancel,
+        };
         self.requests[self.selected].script_report = Report::default();
         self.visualizer_document = None;
         self.sync_visualizer(window, cx);
         cx.notify();
+    }
+
+    fn cancel_http_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = &mut self.requests[self.selected];
+        if matches!(
+            entry.response,
+            RequestResponse::Sending {
+                http_cancel: Some(_),
+                ..
+            }
+        ) {
+            entry.response = RequestResponse::Cancelled;
+            self.response_pane = Pane::Body;
+            self.load_response(window, cx);
+            cx.notify();
+        }
     }
 }

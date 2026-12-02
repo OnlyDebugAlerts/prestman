@@ -23,7 +23,9 @@ assets::icon_assets!(
         Users,
         Braces,
         Monitor,
-        PanelTop
+        PanelTop,
+        Keyboard,
+        Download
     ]
 );
 
@@ -92,6 +94,11 @@ mod tests {
             assets::IconName::SquareTerminal,
             assets::IconName::CircleCheck,
             assets::IconName::Settings2,
+            assets::IconName::Settings,
+            assets::IconName::LayoutDashboard,
+            assets::IconName::Palette,
+            assets::IconName::Keyboard,
+            assets::IconName::Download,
             assets::IconName::Check,
             assets::IconName::Close,
         ] {

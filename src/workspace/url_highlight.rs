@@ -1,8 +1,8 @@
 use std::ops::Range;
 
-use gpui_kit::{HighlightStyle, component::input::TextDecoration, rgb};
+use gpui_kit::{HighlightStyle, component::input::TextDecoration};
 
-use super::view::{AMBER, AMBER_BG, VIOLET, VIOLET_BG};
+use super::palette::{AMBER, AMBER_BG, VIOLET, VIOLET_BG, paint};
 use crate::request::{path_parameter, path_range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +49,8 @@ pub(super) fn decorations(url: &str) -> Vec<TextDecoration> {
             TextDecoration::new(
                 range,
                 HighlightStyle {
-                    color: Some(rgb(foreground).into()),
-                    background_color: Some(rgb(background).into()),
+                    color: Some(paint(foreground).into()),
+                    background_color: Some(paint(background).into()),
                     ..Default::default()
                 },
             )

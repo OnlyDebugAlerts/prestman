@@ -758,6 +758,7 @@ fn empty_response(status: Status, started: Instant) -> Response {
         elapsed: started.elapsed(),
         body_bytes: 0,
         is_json: false,
+        is_html: false,
         body: "".into(),
         raw_body: "".into(),
         headers: String::new(),

@@ -9,9 +9,9 @@ use gpui_kit::{
 };
 use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
 
-use super::view::{REQUEST_CONTROL_HEIGHT, VIOLET, VIOLET_BG};
+use super::view::REQUEST_CONTROL_HEIGHT;
 use super::*;
-use crate::request::{Pair, path_parameter, path_range};
+use crate::request::{Authorization, Pair, path_parameter, path_range};
 
 #[derive(Clone)]
 pub(super) enum VariableField {
@@ -128,12 +128,18 @@ fn preview_variable(
             .and_then(|row| crate::variables::resolve_text(&row.value, values));
         return ("Path variable", result);
     }
+    let scope = variable_source(&span.name, scopes);
+    let result = crate::variables::resolve_text(&format!("{{{{{}}}}}", span.name), values);
+    (scope, result)
+}
+
+fn variable_source(name: &str, scopes: &Scopes) -> &'static str {
     let (environment, globals) = if scopes.cloud_linked == Some(true) {
         ("Local workspace / Environment", "Local workspace / Globals")
     } else {
         ("Environment", "Globals")
     };
-    let scope = [
+    [
         (environment, &scopes.environment),
         ("Folder", &scopes.folder),
         ("Collection", &scopes.collection),
@@ -142,11 +148,47 @@ fn preview_variable(
     .into_iter()
     .find(|(_, rows)| {
         rows.iter()
-            .any(|row| row.enabled && row.name.trim() == span.name)
+            .any(|row| row.enabled && row.name.trim() == name)
     })
-    .map_or("Undefined", |(name, _)| name);
-    let result = crate::variables::resolve_text(&format!("{{{{{}}}}}", span.name), values);
-    (scope, result)
+    .map_or("Undefined", |(name, _)| name)
+}
+
+pub(super) fn ai_variable_sources(request: &Request, scopes: &Scopes) -> serde_json::Value {
+    let auth = match &request.authorization {
+        Authorization::None => [None, None],
+        Authorization::Bearer { token } => [Some(token.as_str()), None],
+        Authorization::Basic { username, password } => {
+            [Some(username.as_str()), Some(password.as_str())]
+        }
+    };
+    let fields = request
+        .headers
+        .iter()
+        .chain(&request.query)
+        .chain(&request.path_variables)
+        .filter(|row| row.enabled)
+        .flat_map(|row| [row.name.as_str(), row.value.as_str()]);
+    let fields = std::iter::once(request.body.as_str())
+        .chain(auth.into_iter().flatten())
+        .chain(fields);
+    let mut seen = HashSet::new();
+    let sources = spans(&request.url, true)
+        .into_iter()
+        .chain(
+            fields.flat_map(|field| spans(&field[..field.floor_char_boundary(64 * 1024)], false)),
+        )
+        .filter(|span| span.name.len() <= 96 && seen.insert((span.name.clone(), span.path)))
+        .take(24)
+        .map(|span| {
+            let source = if span.path {
+                "Path variable"
+            } else {
+                variable_source(&span.name, scopes)
+            };
+            serde_json::json!({"name": span.name, "source": source})
+        })
+        .collect();
+    serde_json::Value::Array(sources)
 }
 
 struct UrlVariablePreview {
@@ -237,14 +279,14 @@ impl Workspace {
             .small()
             .h(REQUEST_CONTROL_HEIGHT)
             .flex_shrink_0()
-            .bg(rgb(VIOLET_BG))
-            .text_color(rgb(VIOLET))
+            .bg(paint(VIOLET_BG))
+            .text_color(paint(VIOLET))
             .disabled(!self.request_view_visible())
             .icon(IconName::Braces)
             .accessibility_label("Inspect URL variables")
             .tooltip("Inspect URL variables")
             .when(compact, |button| button.compact().w(REQUEST_CONTROL_HEIGHT))
-            .when(!compact, |button| button.label("Inspect variables"))
+            .when(!compact, |button| button.label(""))
             .on_click(cx.listener(|view, _, window, cx| view.inspect_url_variables(window, cx)))
     }
 
@@ -514,12 +556,12 @@ impl Workspace {
                             &scopes.globals,
                         )
                     }
-                    VariableScope::Environment => {
-                        scopes.environment = crate::variables::merge_edits(
-                            &editor.original,
-                            &edited,
-                            &scopes.environment,
-                        )
+                    VariableScope::Environment(id) => {
+                        let current = id
+                            .and_then(|id| self.environments.get(id))
+                            .map_or(&[][..], |environment| environment.variables.as_slice());
+                        scopes.environment =
+                            crate::variables::merge_edits(&editor.original, &edited, current)
                     }
                     VariableScope::Collection(id) => {
                         if scopes.collection_id == Some(id) {
@@ -614,9 +656,9 @@ impl Workspace {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(0x494459))
-                .bg(rgb(0x252230))
-                .text_color(rgb(0xebebf5))
+                .border_color(paint(BORDER))
+                .bg(paint(SURFACE))
+                .text_color(paint(TEXT))
                 .shadow_md()
                 .on_prepaint(move |bounds, _, _| popup_bounds.set(Some(bounds)))
                 .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
@@ -656,7 +698,7 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(rgb(0xb4a0ff))
+                                .text_color(paint(VIOLET))
                                 .child(format!("{} · {}", token, scope)),
                         )
                         .child(
@@ -683,7 +725,7 @@ impl Workspace {
                         .bordered(false)
                         .w_full()
                         .aria_label("Resolved variable value")
-                        .text_color(rgb(if failed { 0xf49aab } else { 0xebebf5 })),
+                        .text_color(paint(if failed { RED } else { TEXT })),
                 )
                 .into_any_element(),
         )

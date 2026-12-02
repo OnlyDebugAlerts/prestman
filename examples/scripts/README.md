@@ -14,11 +14,11 @@
 
 3. Во вкладку **Scripts → Pre-request** вставьте содержимое [pre-request.js](pre-request.js),
    в **Post-response** — [post-response.js](post-response.js).
-4. Нажмите **Send**. Метод POST, JSON-тело и заголовки установит pre-script.
+4. Выберите окружение в верхней панели или создайте его через **New environment…**. Нажмите **Send**. Метод POST, JSON-тело и заголовки установит pre-script.
 
 Ожидаемый результат: **200 OK**, по иконке **Tests** внизу справа — **7/7 tests passed**,
 по иконке **Console** рядом — сообщения `Pre-request script executed` и
-`Post-response script executed`. **Settings → Environment**: переменная `script_check` должна содержать `post-ok`.
+`Post-response script executed`. Откройте **Edit environment…** и проверьте, что переменная `script_check` содержит `post-ok`.
 
 Проверяются оба этапа, изменение метода/заголовка/тела, подстановка `{{test_id}}`
 в URL, получение JSON-ответа, assertions и сохранение переменной окружения.

@@ -9,10 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 
 use super::*;
-use crate::workspace::view::{
-    ACCENT, AMBER, AMBER_BG, BACKGROUND, BORDER, EDITOR, ERROR_BG, GREEN, MUTED, RED, SELECTED,
-    SURFACE, VIOLET, VIOLET_BG, column, icon, row, status_badge,
-};
+use crate::workspace::view::{column, icon, row, status_badge};
 
 const CLOUD_PAGE_WIDTH: Pixels = px(1088.);
 
@@ -147,9 +144,9 @@ impl Workspace {
                 .min_w_0()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(paint(BORDER))
                 .text_xs()
-                .bg(rgb(SURFACE))
+                .bg(paint(SURFACE))
                 .child(
                     row()
                         .gap_2()
@@ -161,7 +158,7 @@ impl Workspace {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(paint(MUTED))
                                     .child(detail),
                             )
                         })
@@ -259,7 +256,7 @@ impl Workspace {
                 .child(
                     div()
                         .p_3()
-                        .bg(rgb(EDITOR))
+                        .bg(paint(EDITOR))
                         .font_family("monospace")
                         .text_xs()
                         .child(text),
@@ -277,7 +274,7 @@ impl Workspace {
                         .py_3()
                         .flex_wrap()
                         .border_b_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(paint(BORDER))
                         .child(
                             column()
                                 .gap_1()
@@ -395,7 +392,7 @@ impl Workspace {
                         row()
                             .gap_2()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(MUTED))
                             .child(Spinner::new())
                             .child("Working…"),
                     )
@@ -429,7 +426,7 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .bg(rgb(BACKGROUND))
+                .bg(paint(BACKGROUND))
                 .key_context(CLOUD_CONTEXT)
                 .track_focus(&panel.focus)
                 .capture_action(cx.listener(|view, _: &Escape, window, cx| {
@@ -451,9 +448,9 @@ impl Workspace {
                         .justify_center()
                         .flex_shrink_0()
                         .px_5()
-                        .bg(rgb(SURFACE))
+                        .bg(paint(SURFACE))
                         .border_b_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(paint(BORDER))
                         .child(header),
                 )
                 .child(
@@ -592,7 +589,7 @@ impl Workspace {
                     .justify_center()
                     .gap_1()
                     .text_sm()
-                    .child(div().text_color(rgb(MUTED)).child(if signup {
+                    .child(div().text_color(paint(MUTED)).child(if signup {
                         "Already have an account?"
                     } else {
                         "New to this server?"
@@ -619,7 +616,7 @@ impl Workspace {
                 row()
                     .gap_2()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .pt_3()
                     .child(icon(IconName::Server, 15., MUTED))
                     .child(
@@ -628,7 +625,7 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(MUTED))
                             .child(server.url.clone()),
                     )
                     .child(
@@ -925,7 +922,7 @@ impl Workspace {
             ))
             .children(publication.preview.as_ref().map(|preview| {
                 div().id("cloud-publication-preview").max_h(px(300.)).overflow_y_scroll()
-                    .rounded_md().p_3().bg(rgb(EDITOR)).font_family("monospace").text_xs().child(preview.clone())
+                    .rounded_md().p_3().bg(paint(EDITOR)).font_family("monospace").text_xs().child(preview.clone())
             }))
     }
 
@@ -1161,7 +1158,7 @@ impl Workspace {
                 column()
                     .gap_2()
                     .rounded_md()
-                    .bg(rgb(EDITOR))
+                    .bg(paint(EDITOR))
                     .p_3()
                     .child(heading("Invitation code ready"))
                     .child(muted(
@@ -1243,7 +1240,7 @@ fn section_heading(label: &'static str) -> Div {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(paint(MUTED))
         .child(label)
 }
 
@@ -1262,7 +1259,7 @@ fn workspace_identity(name: impl Into<SharedString>, detail: &'static str) -> Di
             div()
                 .truncate()
                 .text_xs()
-                .text_color(rgb(MUTED))
+                .text_color(paint(MUTED))
                 .child(detail),
         )
 }
@@ -1272,17 +1269,17 @@ fn card() -> Div {
         .gap_4()
         .p_4()
         .rounded_lg()
-        .bg(rgb(SURFACE))
+        .bg(paint(SURFACE))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(paint(BORDER))
 }
 
 fn list_card() -> Div {
     column()
         .rounded_lg()
-        .bg(rgb(SURFACE))
+        .bg(paint(SURFACE))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(paint(BORDER))
 }
 
 fn list_row(index: usize) -> Div {
@@ -1291,7 +1288,7 @@ fn list_row(index: usize) -> Div {
         .px_4()
         .py_3()
         .min_w_0()
-        .when(index > 0, |row| row.border_t_1().border_color(rgb(BORDER)))
+        .when(index > 0, |row| row.border_t_1().border_color(paint(BORDER)))
 }
 
 fn symbol(name: IconName) -> Div {
@@ -1300,7 +1297,7 @@ fn symbol(name: IconName) -> Div {
         .flex_shrink_0()
         .justify_center()
         .rounded_md()
-        .bg(rgb(SELECTED))
+        .bg(paint(SELECTED))
         .child(icon(name, 17., ACCENT))
 }
 
@@ -1312,7 +1309,7 @@ fn heading(label: impl Into<SharedString>) -> Div {
 }
 
 fn muted(label: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(rgb(MUTED)).child(label.into())
+    div().text_sm().text_color(paint(MUTED)).child(label.into())
 }
 
 fn page_intro(title: &'static str, description: &'static str) -> Div {
@@ -1343,7 +1340,7 @@ fn role_badge(role: Role) -> Div {
     status_badge(role.label(), color, background)
 }
 
-fn notice(symbol: IconName, color: u32, background: u32, message: String) -> Div {
+fn notice(symbol: IconName, color: Color, background: Color, message: String) -> Div {
     div()
         .flex()
         .items_start()
@@ -1351,9 +1348,9 @@ fn notice(symbol: IconName, color: u32, background: u32, message: String) -> Div
         .rounded_md()
         .px_3()
         .py_2()
-        .bg(rgb(background))
+        .bg(paint(background))
         .text_sm()
-        .text_color(rgb(color))
+        .text_color(paint(color))
         .child(icon(symbol, 16., color))
         .child(div().min_w_0().child(message))
 }

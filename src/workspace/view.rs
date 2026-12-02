@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable, Theme, ThemeMode, TitleBar,
+    Disableable, Icon, Selectable, Sizable, Theme, TitleBar,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Editor, Enter, Escape, Input, Textarea},
@@ -14,27 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 use super::navigation::*;
 use super::*;
-use crate::request::{Authorization, path_parameter, path_range};
-
-pub(super) const BACKGROUND: u32 = 0x10151d;
-pub(super) const SIDEBAR: u32 = 0x131c27;
-pub(super) const SURFACE: u32 = 0x192430;
-pub(super) const RAISED: u32 = 0x232f3d;
-pub(super) const EDITOR: u32 = 0x0d141d;
-pub(super) const BORDER: u32 = 0x344658;
-pub(super) const TEXT: u32 = 0xeef4fd;
-pub(super) const MUTED: u32 = 0xabbacb;
-pub(super) const FAINT: u32 = 0x8499af;
-pub(super) const ACCENT: u32 = 0x72edc6;
-const ON_ACCENT: u32 = 0x102921;
-pub(super) const SELECTED: u32 = 0x1b3834;
-pub(super) const VIOLET: u32 = 0xc4adff;
-pub(super) const VIOLET_BG: u32 = 0x302743;
-pub(super) const GREEN: u32 = ACCENT;
-pub(super) const AMBER: u32 = 0xffd391;
-pub(super) const AMBER_BG: u32 = 0x3d3024;
-pub(super) const RED: u32 = 0xffacaa;
-pub(super) const ERROR_BG: u32 = 0x422b32;
+use crate::request::{Authorization, BodyKind, path_parameter, path_range};
 
 const REQUEST_TAB_BAR_HEIGHT: Pixels = px(34.);
 const REQUEST_TAB_HEIGHT: Pixels = px(28.);
@@ -44,7 +24,6 @@ pub(super) const REQUEST_CONTROL_HEIGHT: Pixels = px(30.);
 const PAIR_ROW_HEIGHT: Pixels = px(30.);
 const PAIR_HEADER_HEIGHT: Pixels = px(25.);
 const PAIR_TABLE_MAX_WIDTH: Pixels = px(440.);
-const COMPACT_WINDOW_WIDTH: Pixels = px(1080.);
 
 // Sidebar density, in logical pixels.
 const SIDEBAR_ROW_HEIGHT: f32 = 28.;
@@ -92,8 +71,8 @@ impl Render for FolderDrag {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(SURFACE))
-            .text_color(rgb(TEXT))
+            .bg(paint(SURFACE))
+            .text_color(paint(TEXT))
             .child(self.title.clone())
     }
 }
@@ -104,9 +83,9 @@ impl Render for RequestDrag {
             .max_w(px(220.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(ACCENT))
-            .bg(rgb(SURFACE))
-            .text_color(rgb(TEXT))
+            .border_color(paint(ACCENT))
+            .bg(paint(SURFACE))
+            .text_color(paint(TEXT))
             .px_2()
             .py_1()
             .truncate()
@@ -114,39 +93,9 @@ impl Render for RequestDrag {
     }
 }
 
-pub fn set_theme(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
-    Theme::update(cx, |theme| {
-        theme.font_family = "Inter".into();
-        theme.background = rgb(BACKGROUND).into();
-        theme.foreground = rgb(TEXT).into();
-        theme.border = rgb(BORDER).into();
-        theme.input = rgb(BORDER).into();
-        theme.muted_foreground = rgb(MUTED).into();
-        theme.title_bar = rgb(SIDEBAR).into();
-        theme.title_bar_border = rgb(BORDER).into();
-        theme.popover = rgb(SURFACE).into();
-        theme.popover_foreground = rgb(TEXT).into();
-        theme.secondary = rgb(RAISED).into();
-        theme.secondary_hover = rgb(BORDER).into();
-        theme.primary = rgb(ACCENT).into();
-        theme.primary_foreground = rgb(ON_ACCENT).into();
-        theme.button_primary = rgb(ACCENT).into();
-        theme.button_primary_hover = rgb(0x9bf6d9).into();
-        theme.button_primary_active = rgb(0x62d7b0).into();
-        theme.button_primary_foreground = rgb(ON_ACCENT).into();
-        theme.ring = rgb(ACCENT).into();
-        theme.caret = rgb(ACCENT).into();
-        theme.selection = rgb(0x284b52).into();
-        let editor = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
-        editor.editor_background = Some(rgb(EDITOR).into());
-        editor.editor_gutter_background = Some(rgb(EDITOR).into());
-    });
-}
-
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = Self::compact_layout(window);
+        let compact = self.compact_layout(window);
         if self.last_compact_layout != compact {
             self.last_compact_layout = compact;
             if self.visualizer.is_some() {
@@ -158,6 +107,9 @@ impl Render for Workspace {
         column()
             .relative()
             .key_context(WORKSPACE_CONTEXT)
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewRequest, window, cx| {
                 if !this.cloud_is_open() && !this.comparing_cloud() {
                     this.new_request(window, cx);
@@ -197,9 +149,7 @@ impl Render for Workspace {
                 if this.cloud_is_open() {
                     return;
                 }
-                if let Some(import) = &this.openapi_import {
-                    import.url.read(cx).focus_handle(cx).focus(window, cx);
-                } else if this.variable_editor.is_some() {
+                if this.variable_editor.is_some() {
                     this.close_variables(window, cx);
                 } else {
                     this.focus_url(window, cx);
@@ -209,7 +159,7 @@ impl Render for Workspace {
                 if this.cloud_is_open() {
                     return;
                 }
-                this.compact_sidebar_open = Self::compact_layout(window);
+                this.compact_sidebar_open = this.compact_layout(window);
                 this.focus_sidebar(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusBody, window, cx| {
@@ -219,8 +169,8 @@ impl Render for Workspace {
                 this.focus_response(window, cx);
             }))
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .bg(paint(BACKGROUND))
+            .text_color(paint(TEXT))
             .font_family("Inter")
             .text_size(px(13.))
             .child(
@@ -231,9 +181,9 @@ impl Render for Workspace {
                         }
                     }))
                     .h(px(42.))
-                    .bg(rgb(SIDEBAR))
+                    .bg(paint(SIDEBAR))
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .child(self.workspace_bar(cx)),
             )
             .children(self.update_status(cx))
@@ -258,8 +208,8 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    pub(super) fn compact_layout(window: &Window) -> bool {
-        window.viewport_size().width < COMPACT_WINDOW_WIDTH
+    pub(super) fn compact_layout(&self, window: &Window) -> bool {
+        self.settings.preferences.layout.compact(window)
     }
 
     fn workspace_bar(&self, cx: &Context<Self>) -> Div {
@@ -277,12 +227,12 @@ impl Workspace {
                             .justify_center()
                             .size(px(24.))
                             .rounded_md()
-                            .bg(rgb(SELECTED))
+                            .bg(paint(SELECTED))
                             .child(
                                 svg()
                                     .path("prestman-mark.svg")
                                     .size(px(16.))
-                                    .text_color(rgb(ACCENT)),
+                                    .text_color(paint(ACCENT)),
                             ),
                     )
                     .child(
@@ -295,6 +245,12 @@ impl Workspace {
             .child(self.workspace_switcher(cx))
             .children(self.update_button(cx))
             .child(div().flex_1().min_w_0())
+            .when(
+                !self.cloud_is_open()
+                    && !self.comparing_cloud()
+                    && self.team_uses_local_workspace_variables() != Some(false),
+                |bar| bar.child(self.environment_switcher(cx)),
+            )
             .child(
                 Button::new("find-request")
                     .outline()
@@ -309,6 +265,40 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.open_request_finder(window, cx)),
                     ),
             )
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .small()
+                    .compact()
+                    .flex_shrink_0()
+                    .w(REQUEST_CONTROL_HEIGHT)
+                    .h(REQUEST_CONTROL_HEIGHT)
+                    .icon(IconName::Settings)
+                    .accessibility_label("Settings")
+                    .tooltip("Settings")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+            )
+    }
+
+    fn environment_switcher(&self, cx: &Context<Self>) -> impl IntoElement {
+        let workspace = cx.weak_entity();
+        let name = self
+            .environments
+            .active()
+            .map_or("No environment", |environment| environment.name.as_str());
+        Button::new("environment-switcher")
+            .outline()
+            .small()
+            .flex_shrink_0()
+            .h(REQUEST_CONTROL_HEIGHT)
+            .dropdown_caret(true)
+            .accessibility_label(format!("Switch environment, current: {name}"))
+            .tooltip("Switch environment")
+            .disabled(self.variable_editor.is_some())
+            .child(div().max_w(px(116.)).truncate().child(name.to_owned()))
+            .dropdown_menu(move |menu, _, cx| {
+                request_menu::build_environments(menu, workspace.clone(), cx)
+            })
     }
 
     fn main_panel(&self, compact: bool, window: &Window, cx: &Context<Self>) -> Div {
@@ -317,9 +307,6 @@ impl Workspace {
         }
         if let Some(comparison) = self.cloud_comparison(cx) {
             return comparison;
-        }
-        if let Some(import) = &self.openapi_import {
-            return self.openapi_import_panel(import, cx);
         }
         column()
             .flex_1()
@@ -339,8 +326,8 @@ impl Workspace {
                         div()
                             .px_3()
                             .py_2()
-                            .bg(rgb(ERROR_BG))
-                            .text_color(rgb(RED))
+                            .bg(paint(ERROR_BG))
+                            .text_color(paint(RED))
                             .child(error.clone())
                     }),
             )
@@ -373,7 +360,7 @@ impl Workspace {
                     self.variables_editor(cx)
                         .flex_none()
                         .w(variables_width)
-                        .bg(rgb(SIDEBAR)),
+                        .bg(paint(SIDEBAR)),
                 );
         }
         if self.request_tabs.is_empty() {
@@ -422,9 +409,9 @@ impl Workspace {
             .px_2()
             .gap_1()
             .flex_shrink_0()
-            .bg(rgb(SIDEBAR))
+            .bg(paint(SIDEBAR))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(paint(BORDER))
             .children(
                 [
                     (CompactPane::Request, "compact-request", "Request"),
@@ -453,6 +440,9 @@ impl Workspace {
                     RequestResponse::Failed(_) => {
                         bar.child(status_badge("Request failed", RED, ERROR_BG))
                     }
+                    RequestResponse::Cancelled => {
+                        bar.child(status_badge("Cancelled", MUTED, RAISED))
+                    }
                     RequestResponse::Idle => bar,
                 },
             )
@@ -463,8 +453,8 @@ impl Workspace {
             .h(REQUEST_TAB_BAR_HEIGHT)
             .flex_shrink_0()
             .border_b_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(BACKGROUND))
+            .border_color(paint(BORDER))
+            .bg(paint(BACKGROUND))
             .px_2()
             .gap_1()
             .when(compact, |bar| {
@@ -555,9 +545,9 @@ impl Workspace {
             .text_size(px(12.))
             .rounded_md()
             .border_1()
-            .border_color(rgb(if active { ACCENT } else { BORDER }))
-            .bg(rgb(if active { SURFACE } else { SIDEBAR }))
-            .hover(|style| style.bg(rgb(SURFACE)))
+            .border_color(paint(if active { ACCENT } else { BORDER }))
+            .bg(paint(if active { SURFACE } else { SIDEBAR }))
+            .hover(|style| style.bg(paint(SURFACE)))
             .child(
                 row()
                     .flex_1()
@@ -573,7 +563,7 @@ impl Workspace {
                             .focusable()
                             .tab_stop(true)
                             .rounded_md()
-                            .focus_visible(|style| style.bg(rgb(SELECTED)))
+                            .focus_visible(|style| style.bg(paint(SELECTED)))
                             .cursor_grab()
                             .h_full()
                             .flex_1()
@@ -585,7 +575,7 @@ impl Workspace {
                                     .flex_shrink_0()
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(method_color(method)))
+                                    .text_color(paint(method_color(method)))
                                     .child(method.to_owned()),
                             )
                             .child(
@@ -593,7 +583,7 @@ impl Workspace {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(rgb(if active { TEXT } else { MUTED }))
+                                    .text_color(paint(if active { TEXT } else { MUTED }))
                                     .child(title.clone()),
                             )
                             .when(dirty, |tab| {
@@ -602,7 +592,7 @@ impl Workspace {
                                         .size(px(5.))
                                         .flex_shrink_0()
                                         .rounded_full()
-                                        .bg(rgb(AMBER)),
+                                        .bg(paint(AMBER)),
                                 )
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -651,7 +641,7 @@ impl Workspace {
                 } else {
                     style.border_l_2()
                 };
-                style.border_color(rgb(ACCENT))
+                style.border_color(paint(ACCENT))
             })
             .on_drop(cx.listener(move |this, drag: &RequestTabDrag, _, cx| {
                 this.move_request_tab(drag.0.id, id, after, cx);
@@ -725,9 +715,9 @@ impl Workspace {
             .w(DIVIDER_WIDTH)
             .flex_shrink_0()
             .cursor_col_resize()
-            .bg(rgb(SIDEBAR))
-            .hover(|style| style.bg(rgb(SELECTED)))
-            .child(div().h_full().w(px(1.)).bg(rgb(BORDER)))
+            .bg(paint(SIDEBAR))
+            .hover(|style| style.bg(paint(SELECTED)))
+            .child(div().h_full().w(px(1.)).bg(paint(BORDER)))
             .on_drag(
                 ColumnResize {
                     split,
@@ -756,7 +746,6 @@ impl Workspace {
 
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        let settings_workspace = workspace.clone();
         let add_workspace = workspace.clone();
         let history = self.history.visible;
         let sidebar = column()
@@ -765,7 +754,7 @@ impl Workspace {
             .flex_shrink_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(rgb(SIDEBAR))
+            .bg(paint(SIDEBAR))
             .child(
                 row()
                     .h(px(36.))
@@ -846,34 +835,7 @@ impl Workspace {
                             }
                         })),
                 )
-            })
-            .child(
-                column()
-                    .px_2()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(
-                        Button::new("settings")
-                            .ghost()
-                            .small()
-                            .accessibility_label("Settings")
-                            .child(
-                                row()
-                                    .w_full()
-                                    .gap_2()
-                                    .child(icon(IconName::Settings2, 16., MUTED))
-                                    .child("Settings"),
-                            )
-                            .dropdown_caret(false)
-                            .tooltip("Settings")
-                            .dropdown_menu(move |menu, _, cx| {
-                                request_menu::build_settings(menu, settings_workspace.clone(), cx)
-                            }),
-                    ),
-            );
+            });
         if history {
             sidebar.into_any_element()
         } else {
@@ -883,93 +845,6 @@ impl Workspace {
                 })
                 .into_any_element()
         }
-    }
-
-    fn openapi_import_panel(
-        &self,
-        import: &collection_files::OpenApiImport,
-        cx: &Context<Self>,
-    ) -> Div {
-        column().flex_1().min_w_0().min_h_0().p_4().gap_4().child(
-            column()
-                .id("openapi-import-panel")
-                .w_full()
-                .max_w(px(680.))
-                .gap_3()
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    this.close_api_import(window, cx);
-                }))
-                .child(
-                    row()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Import Swagger / OpenAPI"),
-                        )
-                        .child(
-                            Button::new("cancel-openapi-import")
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_api_import(window, cx)
-                                })),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap_2()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&import.url)
-                                    .aria_label("Specification URL")
-                                    .disabled(import.busy),
-                            ),
-                        )
-                        .child(
-                            Button::new("import-openapi-url")
-                                .primary()
-                                .label("Import URL")
-                                .disabled(
-                                    import.busy || import.url.read(cx).value().trim().is_empty(),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.import_api_url(window, cx)
-                                })),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap_2()
-                        .child(
-                            Button::new("import-openapi-file")
-                                .outline()
-                                .label("Choose File")
-                                .disabled(import.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.import_api_file(window, cx)
-                                })),
-                        )
-                        .child(div().text_xs().text_color(rgb(MUTED)).child("JSON or YAML")),
-                )
-                .when(self.in_team(), |panel| {
-                    panel.child(div().text_color(rgb(MUTED)).child(
-                        "Set baseUrl and other request variables in Local workspace, then link them in Settings.",
-                    ))
-                })
-                .when(import.busy, |panel| {
-                    panel.child(row().gap_2().child(Spinner::new()).child("Importing…"))
-                })
-                .children(
-                    import
-                        .error
-                        .as_ref()
-                        .map(|error| div().text_color(rgb(RED)).child(error.clone())),
-                ),
-        )
     }
 
     fn collection_form(&self, edit: CollectionEdit, cx: &Context<Self>) -> Div {
@@ -1078,8 +953,8 @@ impl Workspace {
             .flex_shrink_0()
             .rounded_md()
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(if cursor { SELECTED } else { SURFACE })))
-            .when(cursor, |row| row.bg(rgb(SELECTED)).aria_active_descendant())
+            .hover(|style| style.bg(paint(if cursor { SELECTED } else { SURFACE })))
+            .when(cursor, |row| row.bg(paint(SELECTED)).aria_active_descendant())
             .role(Role::TreeItem)
             .aria_label(collection.name.clone())
             .aria_expanded(expanded)
@@ -1119,11 +994,11 @@ impl Workspace {
                 this.toggle_sidebar_group(id, cx);
                 this.sidebar_focus.focus(window, cx);
             }))
-            .drag_over::<RequestDrag>(|style, _, _, _| style.bg(rgb(SELECTED)))
+            .drag_over::<RequestDrag>(|style, _, _, _| style.bg(paint(SELECTED)))
             .on_drop(cx.listener(move |this, drag: &RequestDrag, _, cx| {
                 this.move_request(drag.id, Some(id), cx);
             }))
-            .drag_over::<FolderDrag>(|style, _, _, _| style.bg(rgb(SELECTED)))
+            .drag_over::<FolderDrag>(|style, _, _, _| style.bg(paint(SELECTED)))
             .on_drop(
                 cx.listener(move |this, drag: &FolderDrag, _, cx| {
                     this.move_folder(drag.id, id, cx)
@@ -1151,8 +1026,8 @@ impl Workspace {
             .flex_shrink_0()
             .rounded_md()
             .aria_label("Requests outside collections")
-            .child(div().w_full().h(px(1.)).bg(rgb(BORDER)))
-            .drag_over::<RequestDrag>(|style, _, _, _| style.bg(rgb(SELECTED)))
+            .child(div().w_full().h(px(1.)).bg(paint(BORDER)))
+            .drag_over::<RequestDrag>(|style, _, _, _| style.bg(paint(SELECTED)))
             .on_drop(cx.listener(|this, drag: &RequestDrag, _, cx| {
                 this.move_request(drag.id, None, cx);
             }))
@@ -1182,14 +1057,14 @@ impl Workspace {
             .when(cursor, |row| row.aria_active_descendant())
             .border_l_2()
             .border_color(if active {
-                rgb(ACCENT).into()
+                paint(ACCENT).into()
             } else if cursor {
-                rgb(MUTED).into()
+                paint(MUTED).into()
             } else {
                 transparent_black()
             })
-            .bg(rgb(if active || cursor { SELECTED } else { SIDEBAR }))
-            .hover(|style| style.bg(rgb(if active || cursor { SELECTED } else { SURFACE })))
+            .bg(paint(if active || cursor { SELECTED } else { SIDEBAR }))
+            .hover(|style| style.bg(paint(if active || cursor { SELECTED } else { SURFACE })))
             .px(px(SIDEBAR_ROW_PADDING))
             .gap(px(SIDEBAR_ITEM_GAP))
             .when(entry.collection_id.is_some(), |row| {
@@ -1204,7 +1079,7 @@ impl Workspace {
                     .truncate()
                     .text_size(px(10.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(method_color(entry.draft.method_badge())))
+                    .text_color(paint(method_color(entry.draft.method_badge())))
                     .child(entry.draft.method_badge().to_owned()),
             )
             .child(if renaming {
@@ -1233,7 +1108,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(if active || cursor { TEXT } else { MUTED }))
+                    .text_color(paint(if active || cursor { TEXT } else { MUTED }))
                     .child(title.clone())
             })
             .when(entry.is_dirty() && !self.viewer_draft_saved(entry), |row| {
@@ -1242,7 +1117,7 @@ impl Workspace {
                         .size(px(5.))
                         .flex_shrink_0()
                         .rounded_full()
-                        .bg(rgb(AMBER)),
+                        .bg(paint(AMBER)),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1296,8 +1171,8 @@ impl Workspace {
             .py_1p5()
             .gap_1p5()
             .border_b_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SIDEBAR))
+            .border_color(paint(BORDER))
+            .bg(paint(SIDEBAR))
             .child(self.request_identity(compact));
         if entry.draft.grpc.is_some() {
             return toolbar.child(self.grpc_toolbar(cx));
@@ -1314,9 +1189,9 @@ impl Workspace {
                         .min_w_0()
                         .h(REQUEST_CONTROL_HEIGHT)
                         .rounded_md()
-                        .bg(rgb(EDITOR))
+                        .bg(paint(EDITOR))
                         .border_1()
-                        .border_color(rgb(if self.url.focus_handle(cx).is_focused(window) {
+                        .border_color(paint(if self.url.focus_handle(cx).is_focused(window) {
                             ACCENT
                         } else {
                             BORDER
@@ -1328,18 +1203,18 @@ impl Workspace {
                                     .h_full()
                                     .flex_shrink_0()
                                     .border_r_1()
-                                    .border_color(rgb(BORDER))
-                                    .bg(rgb(SURFACE))
+                                    .border_color(paint(BORDER))
+                                    .bg(paint(SURFACE))
                                     .px_2()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(VIOLET))
+                                    .text_color(paint(VIOLET))
                                     .child("GraphQL"),
                             )
                         })
                         .when(!graphql, |bar| {
                             let method = entry.draft.method.as_str();
-                            let color = Hsla::from(rgb(method_color(method)));
+                            let color = Hsla::from(paint(method_color(method)));
                             bar.child(
                                 div()
                                     .ml(px(3.))
@@ -1433,15 +1308,27 @@ impl Workspace {
                 )
                 .child(self.inspect_url_variables_button(compact, cx))
                 .child(
-                    Button::new("send-request")
-                        .primary()
-                        .small()
-                        .flex_shrink_0()
-                        .h(REQUEST_CONTROL_HEIGHT)
-                        .label(if sending { "Sending…" } else { "Send" })
-                        .disabled(sending || self.variable_editor.is_some())
-                        .tooltip("Send request")
-                        .on_click(cx.listener(|this, _, window, cx| this.send_request(window, cx))),
+                    if sending {
+                        Button::new("cancel-http-request")
+                            .outline()
+                            .label("Cancel")
+                            .tooltip("Cancel request")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_http_request(window, cx)
+                            }))
+                    } else {
+                        Button::new("send-request")
+                            .primary()
+                            .label("Send")
+                            .disabled(self.variable_editor.is_some())
+                            .tooltip("Send request")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.send_request(window, cx)),
+                            )
+                    }
+                    .small()
+                    .flex_shrink_0()
+                    .h(REQUEST_CONTROL_HEIGHT),
                 ),
         )
     }
@@ -1451,7 +1338,7 @@ impl Workspace {
         let state = &entry.grpc_state;
         let run = state.run.as_ref();
         let can_send = run.is_some_and(|run| run.can_send && run.sender.is_some());
-        let has_methods = state.current_schema(&entry.draft).is_some();
+        let has_methods = self.current_grpc_schema().is_some();
         let options = entry.draft.grpc.as_ref().expect("gRPC request");
         let tls_enabled = crate::grpc::uses_tls(&entry.draft.url, options);
         let tls_tooltip = if tls_enabled {
@@ -1471,9 +1358,9 @@ impl Workspace {
                             .min_w_0()
                             .h(REQUEST_CONTROL_HEIGHT)
                             .rounded_md()
-                            .bg(rgb(SURFACE))
+                            .bg(paint(SURFACE))
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(paint(BORDER))
                             .child(
                                 row()
                                     .w(REQUEST_CONTROL_HEIGHT)
@@ -1481,7 +1368,7 @@ impl Workspace {
                                     .flex_shrink_0()
                                     .justify_center()
                                     .border_r_1()
-                                    .border_color(rgb(BORDER))
+                                    .border_color(paint(BORDER))
                                     .child(
                                         Button::new("grpc-tls")
                                             .ghost()
@@ -1593,13 +1480,13 @@ impl Workspace {
                 } else {
                     self.grpc_kind()
                 }
-                .map(|status| div().text_xs().text_color(rgb(MUTED)).child(status)),
+                .map(|status| div().text_xs().text_color(paint(MUTED)).child(status)),
             )
             .children(
                 state
                     .error
                     .as_ref()
-                    .map(|error| div().text_xs().text_color(rgb(RED)).child(error.clone())),
+                    .map(|error| div().text_xs().text_color(paint(RED)).child(error.clone())),
             )
     }
 
@@ -1623,7 +1510,7 @@ impl Workspace {
             .overflow_y_scroll()
             .p_3()
             .gap_3()
-            .child(div().text_color(rgb(MUTED)).child(source))
+            .child(div().text_color(paint(MUTED)).child(source))
             .child(
                 row()
                     .gap_2()
@@ -1633,7 +1520,7 @@ impl Workspace {
                             .outline()
                             .label(if state.loading {
                                 "Loading…"
-                            } else if state.current_schema(&entry.draft).is_some() {
+                            } else if self.current_grpc_schema().is_some() {
                                 "Reload methods"
                             } else {
                                 "Load methods"
@@ -1712,7 +1599,7 @@ impl Workspace {
                     column()
                         .gap_1()
                         .flex_shrink_0()
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+                        .child(div().text_xs().text_color(paint(MUTED)).child(label))
                         .child(self.variable_field(field, Input::new(field).aria_label(label), cx))
                 }),
             )
@@ -1759,6 +1646,13 @@ impl Workspace {
             )),
             Some(("request-auth", "Authorization", RequestPane::Authorization)),
             Some(("request-scripts", "Scripts", RequestPane::Scripts)),
+            {
+                let request = &self.active().draft;
+                (!request.description.is_empty()
+                    || !request.imported_scripts.is_empty()
+                    || !request.response_examples.is_empty())
+                    .then_some(("request-imported-details", "Imported details", RequestPane::ImportedDetails))
+            },
         ];
         column()
             .flex_1()
@@ -1781,7 +1675,7 @@ impl Workspace {
                     .h(PANE_BAR_HEIGHT)
                     .gap_1()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .children(tabs.into_iter().flatten().map(|(id, label, pane)| {
                         pane_button(id, label, self.request_pane == pane).on_click(cx.listener(
                             move |this, _, window, cx| {
@@ -1795,20 +1689,14 @@ impl Workspace {
                     })),
             )
             .child(match self.request_pane {
-                RequestPane::Body if graphql => self.graphql_query_editor(cx),
-                RequestPane::Body => self.body_editor(cx),
-                RequestPane::GraphqlVariables => {
-                    column().flex_1().min_h_0().p_2().child(editor_surface(
-                        self.variable_field(
-                            &self.graphql_fields.variables,
-                            Editor::new(&self.graphql_fields.variables)
-                                .aria_label("GraphQL variables")
-                                .size_full()
-                                .bordered(false),
-                            cx,
-                        ),
-                    ))
-                }
+                RequestPane::Body if graphql => self.graphql_query_editor(false, cx),
+                RequestPane::Body if grpc => self.text_body_editor(cx),
+                RequestPane::Body => self.http_body_editor(cx),
+                RequestPane::GraphqlVariables => column()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .child(self.graphql_variables_editor(cx)),
                 RequestPane::GraphqlSchema => self.graphql_schema_editor(cx),
                 RequestPane::Pairs(PairKind::Query) => self.query_editor(cx),
                 RequestPane::Pairs(kind) => column()
@@ -1818,6 +1706,10 @@ impl Workspace {
                     .child(self.pairs_editor(kind, true, cx)),
                 RequestPane::Authorization => self.authorization_editor(cx),
                 RequestPane::Scripts => self.scripts_editor(cx),
+                RequestPane::ImportedDetails => column()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.imported_details(cx)),
                 RequestPane::ServiceDefinition => column()
                     .flex_1()
                     .min_h_0()
@@ -1830,13 +1722,22 @@ impl Workspace {
             .variable_editor
             .as_ref()
             .expect("variable editor is open");
+        let environment_id = match editor.scope {
+            VariableScope::Environment(id) => id,
+            _ => None,
+        };
         let (title, description) = match editor.scope {
             VariableScope::Global => (
                 "Global variables".to_owned(),
                 "Available in every request. Collection variables override globals with the same name.",
             ),
-            VariableScope::Environment => (
-                "Environment variables".to_owned(),
+            VariableScope::Environment(id) => (
+                if id.is_some() {
+                    "Edit environment"
+                } else {
+                    "New environment"
+                }
+                .to_owned(),
                 "Available in every request and in pm.environment. These values override collection and global variables.",
             ),
             VariableScope::Collection(id) => (
@@ -1870,12 +1771,21 @@ impl Workspace {
                     .gap_2()
                     .flex_shrink_0()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .child(icon(IconName::Settings2, 18., ACCENT))
                     .child(
                         div().flex_1().min_w_0().truncate()
                             .font_weight(FontWeight::SEMIBOLD).child(title),
                     )
+                    .when_some(environment_id, |bar, id| bar.child(
+                            Button::new("duplicate-environment")
+                                .outline()
+                                .label("Duplicate")
+                                .disabled(self.storage.is_err())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.duplicate_environment(id, window, cx);
+                                })),
+                    ))
                     .child(
                         Button::new("cancel-variables")
                             .ghost()
@@ -1896,14 +1806,19 @@ impl Workspace {
                     .gap_2()
                     .flex_1()
                     .min_h_0()
-                    .child(div().text_color(rgb(MUTED)).child(description))
+                    .child(div().text_color(paint(MUTED)).child(description))
+                    .children(editor.environment_name.as_ref().map(|name| {
+                        column().gap_1()
+                            .child(section_label("Environment name"))
+                            .child(Input::new(name).aria_label("Environment name"))
+                    }))
                     .child(
-                        div().text_color(rgb(MUTED)).child(
+                        div().text_color(paint(MUTED)).child(
                             "Use {{name}} in the URL, query parameters, headers, body or authorization. Uncheck a variable to disable it.",
                         ),
                     )
                     .children(self.storage.as_ref().err().or(editor.error.as_ref()).map(|error| {
-                        div().text_color(rgb(RED)).child(error.clone())
+                        div().text_color(paint(RED)).child(error.clone())
                     }))
                     .child(
                         row().gap_2()
@@ -1922,6 +1837,42 @@ impl Workspace {
                             .pb_1()
                             .children(editor.fields.iter().map(|fields| self.variable_row(fields, cx))),
                     ),
+            )
+            .when_some(
+                environment_id,
+                |panel, id| panel.child(
+                    row().px_3().pb_3().gap_2().flex_wrap()
+                        .when(editor.confirm_delete, |bar| {
+                            bar.child(div().text_color(paint(RED)).child("Delete this environment and its variables?"))
+                                .child(
+                                    Button::new("keep-environment")
+                                        .ghost()
+                                        .label("Keep environment")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(editor) = &mut this.variable_editor {
+                                                editor.confirm_delete = false;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                        })
+                        .child(
+                            Button::new("delete-environment")
+                                .danger()
+                                .label("Delete environment")
+                                .disabled(self.storage.is_err())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(editor) = &mut this.variable_editor {
+                                        if editor.confirm_delete {
+                                            this.delete_environment(id, window, cx);
+                                        } else {
+                                            editor.confirm_delete = true;
+                                            cx.notify();
+                                        }
+                                    }
+                                })),
+                        ),
+                ),
             )
     }
 
@@ -1970,12 +1921,26 @@ impl Workspace {
             )
     }
 
-    fn graphql_query_editor(&self, cx: &Context<Self>) -> Div {
+    fn graphql_variables_editor(&self, cx: &Context<Self>) -> Div {
+        let variables = &self.graphql_fields.variables;
+        editor_surface(
+            self.variable_field(
+                variables,
+                Editor::new(variables)
+                    .aria_label("GraphQL variables")
+                    .size_full()
+                    .bordered(false),
+                cx,
+            ),
+        )
+    }
+
+    fn graphql_query_editor(&self, http_body: bool, cx: &Context<Self>) -> Div {
         let body = self.request_body_editor();
         column()
             .flex_1()
             .min_h_0()
-            .p_2()
+            .when(!http_body, |panel| panel.p_2())
             .gap_2()
             .child(
                 self.variable_field(
@@ -1997,12 +1962,22 @@ impl Workspace {
                     cx,
                 ),
             ))
+            .when(http_body, |panel| {
+                panel.child(
+                    column()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_1()
+                        .child(section_label("Variables").flex_shrink_0())
+                        .child(self.graphql_variables_editor(cx)),
+                )
+            })
     }
 
     fn graphql_schema_editor(&self, cx: &Context<Self>) -> Div {
         let entry = self.active();
         let state = &entry.graphql_state;
-        let schema = state.result(&entry.draft);
+        let schema = self.graphql_schema_result();
         column()
             .flex_1()
             .min_h_0()
@@ -2033,16 +2008,118 @@ impl Workspace {
                         .bordered(false)
                         .readonly(true),
                 )),
-                Err(error) => panel.child(div().text_color(rgb(RED)).child(error.clone())),
+                Err(error) => panel.child(div().text_color(paint(RED)).child(error.clone())),
             })
     }
 
-    fn body_editor(&self, cx: &Context<Self>) -> Div {
-        let body = self.request_body_editor();
-        column()
+    fn http_body_editor(&self, cx: &Context<Self>) -> Div {
+        let kind = self.active().draft.body_kind();
+        let panel = column()
             .flex_1()
             .min_h_0()
             .p_2()
+            .gap_2()
+            .child(row().flex_shrink_0().child(self.body_kind_menu(kind, cx)));
+        match kind {
+            BodyKind::UrlEncoded => panel.child(self.pairs_editor(PairKind::UrlEncoded, true, cx)),
+            BodyKind::Multipart => panel
+                .child(self.pairs_editor(PairKind::Multipart, true, cx))
+                .children(
+                    self.body_format_error
+                        .iter()
+                        .map(|error| div().text_xs().text_color(paint(RED)).child(error.clone())),
+                ),
+            BodyKind::Graphql => panel.child(self.graphql_query_editor(true, cx)),
+            BodyKind::BinaryFile => panel
+                .child(
+                    row()
+                        .gap_2()
+                        .max_w(PAIR_TABLE_MAX_WIDTH)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                self.variable_field(
+                                    &self.body_file,
+                                    Input::new(&self.body_file)
+                                        .small()
+                                        .aria_label("Upload file path"),
+                                    cx,
+                                ),
+                            ),
+                        )
+                        .child(
+                            Button::new("choose-binary-file")
+                                .outline()
+                                .small()
+                                .label("Choose File")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_body_file(None, window, cx);
+                                })),
+                        ),
+                )
+                .children(
+                    self.body_format_error
+                        .iter()
+                        .map(|error| div().text_xs().text_color(paint(RED)).child(error.clone())),
+                ),
+            BodyKind::NoBody => panel,
+            _ => panel.child(self.text_body_editor(cx)),
+        }
+    }
+
+    fn body_kind_menu(&self, current: BodyKind, cx: &Context<Self>) -> impl IntoElement {
+        use BodyKind::*;
+        let groups: [(&str, &[BodyKind]); 3] = [
+            ("Form Data", &[UrlEncoded, Multipart]),
+            ("Text Content", &[Graphql, Json, Xml, Other]),
+            ("Other", &[BinaryFile, NoBody]),
+        ];
+        let label = |kind| match kind {
+            UrlEncoded => "Url Encoded",
+            Multipart => "Multi-Part",
+            Graphql => "GraphQL",
+            Json => "JSON",
+            Xml => "XML",
+            Other => "Other",
+            BinaryFile => "Binary File",
+            NoBody => "No Body",
+        };
+        let workspace = cx.weak_entity();
+        let id = self.active().id;
+        Button::new("request-body-kind")
+            .outline()
+            .small()
+            .dropdown_caret(true)
+            .label(label(current))
+            .accessibility_label(format!("Body type, current {}", label(current)))
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.min_w(px(170.));
+                for (title, kinds) in groups {
+                    menu = menu.label(title);
+                    for &kind in kinds {
+                        menu = menu.item(
+                            request_menu::item(
+                                label(kind),
+                                &workspace,
+                                false,
+                                move |this, window, cx| {
+                                    this.set_body_kind(id, kind, window, cx);
+                                },
+                            )
+                            .checked(current == kind),
+                        );
+                    }
+                }
+                menu
+            })
+    }
+
+    fn text_body_editor(&self, cx: &Context<Self>) -> Div {
+        let body = self.request_body_editor();
+        let draft = &self.active().draft;
+        column()
+            .flex_1()
+            .min_h_0()
+            .when(draft.grpc.is_some(), |panel| panel.p_2())
             .gap_2()
             .child(editor_surface(
                 self.variable_field(
@@ -2058,42 +2135,44 @@ impl Workspace {
                     cx,
                 ),
             ))
-            .child(
-                row()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(rgb(RED))
-                            .children(self.body_format_error.clone()),
-                    )
-                    .when(self.grpc_kind().is_some(), |bar| {
-                        bar.child(
-                            Button::new("grpc-example")
+            .when(draft.json_body_editor(), |panel| {
+                panel.child(
+                    row()
+                        .gap_2()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(paint(RED))
+                                .children(self.body_format_error.clone()),
+                        )
+                        .when(self.grpc_kind().is_some(), |bar| {
+                            bar.child(
+                                Button::new("grpc-example")
+                                    .outline()
+                                    .compact()
+                                    .label("Use Example Message")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.use_grpc_example(window, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("format-request-json")
                                 .outline()
                                 .compact()
-                                .label("Use Example Message")
+                                .icon(IconName::ListFilter)
+                                .accessibility_label("Format JSON")
+                                .tooltip("Format JSON")
+                                .disabled(self.active().draft.body.trim().is_empty())
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.use_grpc_example(window, cx);
+                                    this.format_request_body(window, cx);
                                 })),
-                        )
-                    })
-                    .child(
-                        Button::new("format-request-json")
-                            .outline()
-                            .compact()
-                            .icon(IconName::ListFilter)
-                            .accessibility_label("Format JSON")
-                            .tooltip("Format JSON")
-                            .disabled(self.active().draft.body.trim().is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.format_request_body(window, cx);
-                            })),
-                    ),
-            )
+                        ),
+                )
+            })
     }
 
     fn authorization_editor(&self, cx: &Context<Self>) -> Div {
@@ -2164,13 +2243,16 @@ impl Workspace {
                 "Path variable value",
                 "Remove path variable",
             ),
+            PairKind::UrlEncoded | PairKind::Multipart => {
+                ("Field name", "Field value", "Remove field")
+            }
         };
         let fields = self.pair_fields(kind);
         let field_count = fields.len();
-        let scroll = if kind == PairKind::Headers {
-            &self.active().headers_scroll
-        } else {
-            &self.active().query_scroll
+        let scroll = match kind {
+            PairKind::Headers => &self.active().headers_scroll,
+            PairKind::UrlEncoded | PairKind::Multipart => &self.active().body_scroll,
+            _ => &self.active().query_scroll,
         };
         let column_gutter = || div().w(px(18.)).flex_shrink_0();
         column()
@@ -2181,7 +2263,7 @@ impl Workspace {
             })
             .when(kind == PairKind::Path, |panel| {
                 panel.child(section_label("Path variables")).child(
-                    div().text_xs().text_color(rgb(MUTED))
+                    div().text_xs().text_color(paint(MUTED))
                         .child("Use :name in the URL path. Values belong to this request and can contain {{variables}}."),
                 )
             })
@@ -2191,27 +2273,36 @@ impl Workspace {
                     .when_else(scroll_rows, |table| {
                         table.flex_1().min_h_0().max_h(PAIR_HEADER_HEIGHT + PAIR_ROW_HEIGHT * field_count as f32 + px(2.))
                     }, |table| table.flex_shrink_0())
-                    .rounded_lg().border_1().border_color(rgb(BORDER)).overflow_hidden().bg(rgb(EDITOR))
+                    .rounded_lg().border_1().border_color(paint(BORDER)).overflow_hidden().bg(paint(EDITOR))
                     .when(!fields.is_empty(), |panel| {
                         panel.child(
                             row().h(PAIR_HEADER_HEIGHT).px_2().gap_1p5().flex_shrink_0()
-                                .bg(rgb(SURFACE)).border_b_1().border_color(rgb(BORDER))
-                                .text_xs().text_color(rgb(MUTED)).font_weight(FontWeight::SEMIBOLD)
+                                .bg(paint(SURFACE)).border_b_1().border_color(paint(BORDER))
+                                .text_xs().text_color(paint(MUTED)).font_weight(FontWeight::SEMIBOLD)
                                 .child(column_gutter())
                                 .child(div().flex_1().min_w_0().px_2().child("Name"))
+                                .when(kind == PairKind::Multipart, |row| {
+                                    row.child(div().w(px(52.)).px_1().flex_shrink_0().child("Type"))
+                                })
                                 .child(div().flex_1().min_w_0().px_2().child("Value"))
                                 .child(div().w(px(24.)).flex_shrink_0()),
                         )
                     })
                     .child(
                         column()
-                            .id(match kind { PairKind::Query => "query-rows", PairKind::Headers => "header-rows", PairKind::Path => "path-rows" })
+                            .id(match kind {
+                                PairKind::Query => "query-rows",
+                                PairKind::Headers => "header-rows",
+                                PairKind::Path => "path-rows",
+                                PairKind::UrlEncoded => "urlencoded-rows",
+                                PairKind::Multipart => "multipart-rows",
+                            })
                             .when_else(scroll_rows, |rows| rows.flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll), |rows| rows.flex_shrink_0())
                             .children(fields.iter().enumerate().map(|(index, fields)| {
                                 let row_id = fields.name.entity_id();
                                 row()
                                     .h(PAIR_ROW_HEIGHT).px_2().gap_1p5().flex_shrink_0()
-                                    .when(index + 1 < field_count, |row| row.border_b_1().border_color(rgb(BORDER)))
+                                    .when(index + 1 < field_count, |row| row.border_b_1().border_color(paint(BORDER)))
                                     .child(column_gutter().child(
                                         Checkbox::new(("pair-enabled", row_id))
                                             .small()
@@ -2220,6 +2311,7 @@ impl Workspace {
                                                 PairKind::Query => "Send query parameter",
                                                 PairKind::Headers => "Send header",
                                                 PairKind::Path => "Substitute path variable",
+                                                PairKind::UrlEncoded | PairKind::Multipart => "Send form field",
                                             })
                                             .on_click(cx.listener(move |this, enabled: &bool, window, cx| {
                                                 this.set_pair_enabled(kind, row_id, *enabled, window, cx);
@@ -2228,9 +2320,29 @@ impl Workspace {
                                     .child(div().flex_1().min_w_0().child(self.variable_field(
                                         &fields.name, Input::new(&fields.name).small().aria_label(name_label), cx,
                                     )))
-                                    .child(div().flex_1().min_w_0().child(self.variable_field(
-                                        &fields.value, Input::new(&fields.value).small().aria_label(value_label), cx,
-                                    )))
+                                    .when(kind == PairKind::Multipart, |row| row.child(
+                                        Button::new(("multipart-field-type", row_id))
+                                            .outline().small().compact().w(px(52.)).flex_shrink_0()
+                                            .label(if fields.file { "File" } else { "Text" })
+                                            .tooltip(if fields.file { "Switch to text" } else { "Switch to file" })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.toggle_multipart_file(row_id, window, cx);
+                                            })),
+                                    ))
+                                    .child(row().gap_1().flex_1().min_w_0()
+                                        .child(div().flex_1().min_w_0().child(self.variable_field(
+                                            &fields.value, Input::new(&fields.value).small()
+                                                .aria_label(if fields.file { "File path" } else { value_label }),
+                                            cx,
+                                        )))
+                                        .when(fields.file, |value| value.child(
+                                            Button::new(("choose-multipart-file", row_id))
+                                                .ghost().small().compact().icon(IconName::FolderOpen)
+                                                .tooltip("Choose File").accessibility_label("Choose File")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.choose_body_file(Some(row_id), window, cx);
+                                                })),
+                                        )))
                                     .child(Button::new(("remove-pair", row_id)).ghost().small().compact().w(px(24.))
                                         .flex_shrink_0().icon(IconName::Close).accessibility_label(remove_label)
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2239,6 +2351,65 @@ impl Workspace {
                             })),
                     ),
             )
+    }
+
+    fn imported_details(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let request = &self.active().draft;
+        column()
+            .id("imported-request-details")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .gap_3()
+            .when(!request.description.is_empty(), |panel| {
+                panel.child(div().child(request.description.clone()))
+            })
+            .when(!request.imported_scripts.is_empty(), |panel| {
+                panel
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Imported scripts"))
+                    .child(div().text_color(paint(MUTED)).child(
+                        "To use a script, adapt it for Prestman and paste it into Scripts.",
+                    ))
+                    .children(request.imported_scripts.iter().enumerate().map(|(index, script)| {
+                        column().gap_1()
+                            .child(row().gap_2().justify_between()
+                                .child(div().child(format!("{} · {}", script.phase, script.location)))
+                                .child(Button::new(("copy-imported-script", index)).small().outline()
+                                    .label("Copy script")
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if let Some(script) = view.active().draft.imported_scripts.get(index) {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(script.source.clone()));
+                                        }
+                                    }))))
+                            .child(imported_text(&script.source))
+                    }))
+            })
+            .when(!request.response_examples.is_empty(), |panel| {
+                panel
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Saved response examples"))
+                    .children(request.response_examples.iter().enumerate().map(|(index, example)| {
+                        let label = match example.status {
+                            Some(code) => format!("{} · {code}", example.name),
+                            None => example.name.clone(),
+                        };
+                        let headers = example.headers.iter()
+                            .map(|pair| format!("{}: {}", pair.name, pair.value))
+                            .collect::<Vec<_>>().join("\n");
+                        column().gap_1()
+                            .child(row().gap_2().justify_between()
+                                .child(div().child(label))
+                                .child(Button::new(("copy-imported-response", index)).small().outline()
+                                    .label("Copy body")
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if let Some(example) = view.active().draft.response_examples.get(index) {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(example.body.clone()));
+                                        }
+                                    }))))
+                            .when(!headers.is_empty(), |card| card.child(imported_text(&headers)))
+                            .when(!example.body.is_empty(), |card| card.child(imported_text(&example.body)))
+                    }))
+            })
     }
 
     fn scripts_editor(&self, cx: &Context<Self>) -> Div {
@@ -2273,7 +2444,7 @@ impl Workspace {
                     .disabled(!editor.read(cx).value().is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.insert_script_example(window, cx)))))
             .child(editor_surface(self.variable_field(editor, Editor::new(editor).aria_label(label).size_full().bordered(false), cx)))
-            .child(div().text_xs().text_color(rgb(MUTED)).child(match self.script_phase {
+            .child(div().text_xs().text_color(paint(MUTED)).child(match self.script_phase {
                 ScriptPhase::Pre => "JavaScript · Runs before variable substitution and sending. Results appear in Tests and Console.",
                 ScriptPhase::OnMessage => "JavaScript · Runs for each incoming message. Use pm.message.data.",
                 ScriptPhase::Post => "JavaScript · Runs after the response. Use pm.response, pm.test and pm.expect.",
@@ -2293,7 +2464,7 @@ impl Workspace {
             .when(self.active().response.is_sending(), |panel| {
                 panel.child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(paint(MUTED))
                         .child("Running request and scripts…"),
                 )
             })
@@ -2301,7 +2472,7 @@ impl Workspace {
                 report
                     .errors
                     .iter()
-                    .map(|error| div().text_color(rgb(RED)).child(error.clone())),
+                    .map(|error| div().text_color(paint(RED)).child(error.clone())),
             )
             .when(console, |panel| {
                 panel
@@ -2311,13 +2482,13 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(paint(MUTED))
                                     .child(format!("{} · {}", log.phase, log.level)),
                             )
                             .child(
                                 div()
                                     .font_family("monospace")
-                                    .text_color(rgb(match log.level.as_str() {
+                                    .text_color(paint(match log.level.as_str() {
                                         "error" => RED,
                                         "warn" => AMBER,
                                         _ => TEXT,
@@ -2328,7 +2499,7 @@ impl Workspace {
                     .when(report.logs.is_empty(), |panel| {
                         panel.child(
                             div()
-                                .text_color(rgb(MUTED))
+                                .text_color(paint(MUTED))
                                 .child("No console output. Use console.log() in a script."),
                         )
                     })
@@ -2337,7 +2508,7 @@ impl Workspace {
                 panel
                     .child(
                         div()
-                            .text_color(rgb(MUTED))
+                            .text_color(paint(MUTED))
                             .child(format!("{passed}/{} tests passed", report.tests.len())),
                     )
                     .children(report.tests.iter().map(|test| {
@@ -2345,10 +2516,10 @@ impl Workspace {
                             .gap_1()
                             .p_2()
                             .rounded_md()
-                            .bg(rgb(SURFACE))
+                            .bg(paint(SURFACE))
                             .child(
                                 div()
-                                    .text_color(rgb(if test.passed { GREEN } else { RED }))
+                                    .text_color(paint(if test.passed { GREEN } else { RED }))
                                     .child(format!(
                                         "{} · {}",
                                         if test.passed { "PASS" } else { "FAIL" },
@@ -2358,18 +2529,18 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(paint(MUTED))
                                     .child(test.phase.clone()),
                             )
                             .children(
                                 test.error
                                     .clone()
-                                    .map(|error| div().text_color(rgb(RED)).child(error)),
+                                    .map(|error| div().text_color(paint(RED)).child(error)),
                             )
                     }))
                     .when(report.tests.is_empty(), |panel| {
                         panel.child(
-                            div().text_color(rgb(MUTED)).child(
+                            div().text_color(paint(MUTED)).child(
                                 "Add pm.test() assertions in Scripts, then send the request.",
                             ),
                         )
@@ -2391,6 +2562,9 @@ impl Workspace {
         let live = response.is_sending() && grpc;
         let tabs = [
             Some(("response-body", "Body", Pane::Body, received)),
+            finished
+                .is_some_and(|response| response.is_html && !response.body.is_empty())
+                .then_some(("response-preview", "Preview", Pane::Preview, true)),
             streaming.then_some(("grpc-messages", "Messages", Pane::Messages, true)),
             Some((
                 "response-headers",
@@ -2430,7 +2604,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .gap_1()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .children(tabs.into_iter().flatten().map(|(id, label, pane, enabled)| {
                         pane_button(id, label, self.response_pane == pane)
                             .disabled(!enabled)
@@ -2440,10 +2614,11 @@ impl Workspace {
                     })),
             )
             .child(match (self.response_pane, response) {
-                (Pane::Visualizer, RequestResponse::Finished { .. }) => {
+                (Pane::Preview | Pane::Visualizer, RequestResponse::Finished { .. }) => {
+                    let preview = self.response_pane == Pane::Preview;
                     if let Some(error) = &self.visualizer_error {
-                        empty_panel(icon(IconName::CircleAlert, 20., RED), "Visualizer failed", error.clone())
-                    } else if let Some(view) = self.visualizer.as_ref().filter(|_| entry.script_report.visualization.is_some()) {
+                        empty_panel(icon(IconName::CircleAlert, 20., RED), if preview { "Preview failed" } else { "Visualizer failed" }, error.clone())
+                    } else if let Some(view) = self.visualizer.as_ref().filter(|_| preview || entry.script_report.visualization.is_some()) {
                         column().flex_1().min_h_0().child(view.clone())
                     } else {
                         empty_panel(icon(IconName::Code, 20., ACCENT), "No visualization yet", "Call pm.visualizer.set(template, data) in a request script, then send it again.")
@@ -2463,6 +2638,9 @@ impl Workspace {
                 (_, RequestResponse::Sending { .. }) => empty_panel(
                     Spinner::new(), "Waiting for response", "The request is in progress.",
                 ),
+                (_, RequestResponse::Cancelled) => empty_panel(
+                    icon(IconName::Inbox, 20., MUTED), "Request cancelled", "Send the request again to start a new one.",
+                ),
                 (_, RequestResponse::Failed(error)) => empty_panel(
                     icon(IconName::CircleAlert, 20., RED), "Request failed", error.clone(),
                 ).child(
@@ -2481,9 +2659,9 @@ impl Workspace {
                         editor_surface(
                             column().size_full().min_h_0()
                                 .when(body, |panel| panel.child(row().h(px(26.)).px_2().flex_shrink_0()
-                                    .border_b_1().border_color(rgb(BORDER)).bg(rgb(SURFACE))
-                                    .text_xs().text_color(rgb(MUTED)).font_weight(FontWeight::SEMIBOLD)
-                                    .child(if response.is_json { "JSON" } else { "Text" })
+                                    .border_b_1().border_color(paint(BORDER)).bg(paint(SURFACE))
+                                    .text_xs().text_color(paint(MUTED)).font_weight(FontWeight::SEMIBOLD)
+                                    .child(if response.is_html { "HTML" } else if response.is_json { "JSON" } else { "Text" })
                                 ))
                                 .child(div().flex_1().min_h_0().min_w_0().child(
                                     Editor::new(self.response_editor())
@@ -2495,7 +2673,7 @@ impl Workspace {
                                             Pane::Headers if grpc => "Response metadata",
                                             _ => "Response headers",
                                         })
-                                        .when(!body, |editor| editor.text_color(rgb(0xb8cbe9))),
+                                        .when(!body, |editor| editor.text_color(paint(MUTED))),
                                 )),
                         )
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -2506,11 +2684,13 @@ impl Workspace {
             .child(
                 row()
                     .h(PANE_BAR_HEIGHT)
+                    .id("response-actions")
+                    .overflow_x_scroll()
                     .px_2()
                     .gap_1()
                     .flex_shrink_0()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .children(
                         [
                             ("response-tests", "Tests", IconName::FlaskConical, Pane::Tests),
@@ -2522,26 +2702,47 @@ impl Workspace {
                                     this.select_response_pane(pane, window, cx);
                                 }))
                         }),
-                    ),
+                    )
+                    .when(entry.ai_run.is_some(), |bar| {
+                        use crate::ai::Action;
+                        bar.child(div().flex_1()).children(
+                            [
+                                ("ai-explain", Action::Explain, self.explain_available()),
+                                ("ai-tests", Action::Tests, received),
+                            ]
+                            .into_iter()
+                            .filter(|(_, _, available)| *available)
+                            .map(|(id, action, _)| {
+                                Button::new(id)
+                                    .ghost()
+                                    .compact()
+                                    .flex_shrink_0()
+                                    .label(action.label())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_ai(action, window, cx);
+                                    }))
+                            }),
+                        )
+                    }),
             )
     }
 }
 
-pub(super) fn status_badge(label: impl Into<SharedString>, color: u32, background: u32) -> Div {
+pub(super) fn status_badge(label: impl Into<SharedString>, color: Color, background: Color) -> Div {
     row()
         .gap_1()
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(rgb(background))
+        .bg(paint(background))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
+        .text_color(paint(color))
         .child(
             div()
                 .size(px(4.))
                 .rounded_full()
-                .bg(rgb(color))
+                .bg(paint(color))
                 .flex_shrink_0(),
         )
         .child(div().min_w_0().truncate().child(label.into()))
@@ -2570,7 +2771,7 @@ fn response_metadata(response: &Response, grpc: bool) -> Div {
         .min_w_0()
         .gap_2()
         .text_xs()
-        .text_color(rgb(MUTED))
+        .text_color(paint(MUTED))
         .child(response_status(response, grpc))
         .child(
             div()
@@ -2609,9 +2810,9 @@ fn empty_panel(
                 .justify_center()
                 .size(px(54.))
                 .rounded_xl()
-                .bg(rgb(SURFACE))
+                .bg(paint(SURFACE))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(paint(BORDER))
                 .mb_1()
                 .child(symbol),
         )
@@ -2624,10 +2825,25 @@ fn empty_panel(
         .child(
             div()
                 .text_center()
-                .text_color(rgb(MUTED))
+                .text_color(paint(MUTED))
                 .max_w(px(310.))
                 .child(description.into()),
         )
+}
+
+fn imported_text(text: &str) -> Div {
+    const PREVIEW_BYTES: usize = 16 * 1024;
+    let end = text.floor_char_boundary(PREVIEW_BYTES);
+    div()
+        .rounded_md()
+        .p_2()
+        .bg(paint(SURFACE))
+        .font_family("monospace")
+        .child(if end < text.len() {
+            format!("{}\n…", &text[..end])
+        } else {
+            text.to_owned()
+        })
 }
 
 fn editor_surface(editor: impl IntoElement) -> Div {
@@ -2638,8 +2854,8 @@ fn editor_surface(editor: impl IntoElement) -> Div {
         .rounded_lg()
         .overflow_hidden()
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(EDITOR))
+        .border_color(paint(BORDER))
+        .bg(paint(EDITOR))
         .child(editor)
 }
 
@@ -2650,8 +2866,8 @@ fn pane_button(id: &'static str, label: &'static str, selected: bool) -> Button 
         .compact()
         .label(label)
         .flex_shrink_0()
-        .bg(rgb(if selected { SELECTED } else { BACKGROUND }))
-        .text_color(rgb(if selected { ACCENT } else { MUTED }))
+        .bg(paint(if selected { SELECTED } else { BACKGROUND }))
+        .text_color(paint(if selected { ACCENT } else { MUTED }))
 }
 
 fn pane_icon_button(
@@ -2678,19 +2894,19 @@ fn section_label(label: &'static str) -> Div {
         .child(label)
 }
 
-pub(super) fn method_color(method: &str) -> u32 {
+pub(super) fn method_color(method: &str) -> Color {
     match method {
         "GET" => GREEN,
         "POST" => AMBER,
-        "PUT" => 0x8cb9f6,
+        "PUT" => BLUE,
         "PATCH" | "gRPC" | "GQL" => VIOLET,
         "DELETE" => RED,
         _ => MUTED,
     }
 }
 
-pub(super) fn icon(name: IconName, size: f32, color: u32) -> Icon {
-    Icon::from(name).size(px(size)).text_color(rgb(color))
+pub(super) fn icon(name: IconName, size: f32, color: Color) -> Icon {
+    Icon::from(name).size(px(size)).text_color(paint(color))
 }
 
 pub(super) fn row() -> Div {
